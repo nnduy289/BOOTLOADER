@@ -9,12 +9,16 @@ from cryptography.hazmat.primitives import serialization
 import hashlib
 import base64
 import os
+import threading
+import time
 
 app = Flask(__name__)
 
 #Store information of device
 DATABASE = "devices.db"
 
+#Check status ON/OFF of device
+OFFLINE_TIMEOUT_SEC = 30
 
 # =========================================================
 # CONFIG
@@ -493,14 +497,103 @@ def heartbeat():
         }), 500
 
 # =========================================================
+# OFFLINE MONITOR
+# =========================================================
+
+def offline_monitor_task():
+
+    while True:
+
+        try:
+
+            conn = sqlite3.connect(DATABASE)
+
+            cursor = conn.cursor()
+
+            now = datetime.now()
+
+            cursor.execute("""
+
+                SELECT
+                    device_id,
+                    last_seen
+
+                FROM devices
+
+            """)
+
+            rows = cursor.fetchall()
+
+            for row in rows:
+
+                device_id = row[0]
+
+                last_seen = row[1]
+
+                if not last_seen:
+                    continue
+
+                last_seen_dt = datetime.fromisoformat(
+                    last_seen
+                )
+
+                diff = (
+                    now - last_seen_dt
+                ).total_seconds()
+
+                # =====================================
+                # OFFLINE
+                # =====================================
+
+                if diff > OFFLINE_TIMEOUT_SEC:
+
+                    cursor.execute("""
+
+                        UPDATE devices
+
+                        SET status='offline'
+
+                        WHERE device_id=?
+
+                    """, (device_id,))
+
+                else:
+
+                    cursor.execute("""
+
+                        UPDATE devices
+
+                        SET status='online'
+
+                        WHERE device_id=?
+
+                    """, (device_id,))
+
+            conn.commit()
+
+            conn.close()
+
+        except Exception as e:
+
+            print("[OFFLINE MONITOR ERROR]")
+            print(e)
+
+        time.sleep(5)
+
+# =========================================================
 # MAIN
 # =========================================================
 
 if __name__ == "__main__":
-    
+
     init_database()
-    
+
     build_firmware_chunks()
+
+    threading.Thread(
+        target=offline_monitor_task,
+        daemon=True
+    ).start()
 
     app.run(
         host="0.0.0.0",
