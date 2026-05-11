@@ -20,6 +20,9 @@ DATABASE = "devices.db"
 #Check status ON/OFF of device
 OFFLINE_TIMEOUT_SEC = 30
 
+#version of firmware
+FIRMWARE_VERSION = "1.0.0"
+
 # =========================================================
 # CONFIG
 # =========================================================
@@ -165,7 +168,7 @@ def generate_metadata():
 
     return {
 
-        "version": "1.0.0",
+        "version": FIRMWARE_VERSION,
 
         "firmware_name": "app.hex",
 
@@ -580,6 +583,65 @@ def offline_monitor_task():
 
         time.sleep(5)
 
+
+# =========================================================
+# API: CHECK UPDATE
+# =========================================================
+
+@app.route("/check_update", methods=["POST"])
+def check_update():
+
+    try:
+
+        data = request.get_json()
+
+        device_id = data.get("device_id")
+
+        current_version = data.get(
+            "firmware_version"
+        )
+
+        if not device_id:
+
+            return jsonify({
+                "status": "error",
+                "message": "device_id missing"
+            }), 400
+
+        # ============================================
+        # VERSION COMPARE
+        # ============================================
+
+        update_available = (
+            current_version != FIRMWARE_VERSION
+        )
+
+        print("====================================")
+        print("[CHECK UPDATE]")
+        print(f"DEVICE : {device_id}")
+        print(f"CURRENT: {current_version}")
+        print(f"LATEST : {FIRMWARE_VERSION}")
+        print(f"UPDATE : {update_available}")
+        print("====================================")
+
+        return jsonify({
+
+            "status": "ok",
+
+            "update":
+                update_available,
+
+            "latest_version":
+                FIRMWARE_VERSION
+        })
+
+    except Exception as e:
+
+        return jsonify({
+            "status": "error",
+            "message": str(e)
+        }), 500
+
 # =========================================================
 # MAIN
 # =========================================================
@@ -598,6 +660,6 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=5000,
-        debug=True,
+        debug=False,
         threaded=True
     )

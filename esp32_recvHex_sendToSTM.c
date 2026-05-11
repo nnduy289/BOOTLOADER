@@ -980,6 +980,186 @@ void heartbeat_task(void *pv)
 }
 
 // =========================================================
+// CHECK UPDATE
+// =========================================================
+
+int check_update()
+{
+    char url[128];
+
+    sprintf(
+        url,
+        SERVER_URL "/check_update"
+    );
+
+    char json_body[256];
+
+    sprintf(
+        json_body,
+        "{"
+        "\"device_id\":\"%s\","
+        "\"firmware_version\":\"%s\""
+        "}",
+        DEVICE_ID,
+        FW_VERSION
+    );
+
+    ESP_LOGI(
+        TAG,
+        "Check update request: %s",
+        json_body
+    );
+
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 10000,
+    };
+
+    esp_http_client_handle_t client =
+        esp_http_client_init(&config);
+
+    if (client == NULL)
+    {
+        ESP_LOGE(TAG, "HTTP client init fail");
+        return 0;
+    }
+
+    esp_http_client_set_header(
+        client,
+        "Content-Type",
+        "application/json"
+    );
+
+    // =====================================================
+    // OPEN
+    // =====================================================
+
+    esp_err_t err =
+        esp_http_client_open(
+            client,
+            strlen(json_body)
+        );
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(
+            TAG,
+            "HTTP open fail: %s",
+            esp_err_to_name(err)
+        );
+
+        esp_http_client_cleanup(client);
+
+        return 0;
+    }
+
+    // =====================================================
+    // WRITE BODY
+    // =====================================================
+
+    int wlen =
+        esp_http_client_write(
+            client,
+            json_body,
+            strlen(json_body)
+        );
+
+    if (wlen <= 0)
+    {
+        ESP_LOGE(TAG, "HTTP write fail");
+
+        esp_http_client_close(client);
+        esp_http_client_cleanup(client);
+
+        return 0;
+    }
+
+    // =====================================================
+    // FETCH HEADERS
+    // =====================================================
+
+    int content_length =
+        esp_http_client_fetch_headers(client);
+
+    ESP_LOGI(
+        TAG,
+        "Content length: %d",
+        content_length
+    );
+
+    // =====================================================
+    // READ RESPONSE
+    // =====================================================
+
+    char response[512] = {0};
+
+    int len =
+        esp_http_client_read_response(
+            client,
+            response,
+            sizeof(response) - 1
+        );
+
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+
+    if (len <= 0)
+    {
+        ESP_LOGE(TAG, "Empty response");
+        return 0;
+    }
+
+    response[len] = 0;
+
+    ESP_LOGI(
+        TAG,
+        "Check update response: %s",
+        response
+    );
+
+    // =====================================================
+    // PARSE JSON
+    // =====================================================
+
+    cJSON *root = cJSON_Parse(response);
+
+    if (!root)
+    {
+        ESP_LOGE(TAG, "JSON parse fail");
+        return 0;
+    }
+
+    cJSON *update_item =
+        cJSON_GetObjectItem(root, "update");
+
+    cJSON *version_item =
+        cJSON_GetObjectItem(root, "latest_version");
+
+    if (!update_item || !version_item)
+    {
+        ESP_LOGE(TAG, "Invalid JSON");
+
+        cJSON_Delete(root);
+
+        return 0;
+    }
+
+    int update =
+        update_item->valueint;
+
+    char *latest_version =
+        version_item->valuestring;
+
+    ESP_LOGI(TAG, "Current : %s", FW_VERSION);
+    ESP_LOGI(TAG, "Latest  : %s", latest_version);
+
+    cJSON_Delete(root);
+
+    return update;
+}
+
+// =========================================================
 // MAIN
 // =========================================================
 
@@ -994,6 +1174,15 @@ void app_main()
     );
 
     register_device();
+
+    if (check_update())
+    {
+        ESP_LOGI(TAG, "UPDATE AVAILABLE");
+    }
+    else
+    {
+        ESP_LOGI(TAG, "NO UPDATE");
+    }
 
     xTaskCreate(
     heartbeat_task,
