@@ -64,6 +64,8 @@ typedef struct
 
     uint32_t ota_state;
 
+    char firmware_version[16];
+
     uint32_t crc;
 
 } Boot_Metadata_t;
@@ -266,7 +268,10 @@ void Metadata_Init_Default(void)
     meta.ota_state = OTA_STATE_VALID;
 
     meta.crc = Calc_Metadata_CRC(&meta);
-
+    strcpy(
+    meta.firmware_version,
+    "0.0.1"
+    );
     Metadata_Write(&meta);
 }
 
@@ -661,6 +666,52 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     //NVIC_SystemReset();
 }
 
+void UART_Command_Loop(Boot_Metadata_t *meta)
+{
+    char line[128];
+
+    while (1)
+    {
+        if (!UART_ReadLine(
+                line,
+                sizeof(line)))
+        {
+            continue;
+        }
+
+        // =====================================
+        // GET_VERSION
+        // =====================================
+
+        if (strcmp(line, "GET_VERSION") == 0)
+        {
+            char response[64];
+
+            sprintf(
+                response,
+                "VERSION:%s\n",
+                meta->firmware_version
+            );
+
+            UART_SendString(response);
+
+            continue;
+        }
+
+        // =====================================
+        // START_OTA
+        // =====================================
+
+        if (strcmp(line, "START_OTA") == 0)
+        {
+
+            OTA_From_UART(meta);
+            Jump_To_App(meta->active_addr);
+            //continue;
+        }
+    }
+}
+
 /* =========================================================
  *                    MAIN
  * =========================================================
@@ -703,16 +754,6 @@ int main(void)
         Metadata_Read(&meta);
     }
 
-    /*
-     * N?u mu?n vào OTA mode:
-     * - gi? nút BOOT
-     * - ho?c UART command
-     * - ho?c GPIO detect
-     *
-     * t?m th?i:
-     */
-
-     OTA_From_UART(&meta);
-		Jump_To_App(meta.active_addr);
+    UART_Command_Loop(&meta);
     while (1);
 }
