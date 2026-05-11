@@ -417,6 +417,82 @@ def get_devices():
     return jsonify(devices)
 
 # =========================================================
+# API: HEARTBEAT
+# =========================================================
+
+@app.route("/heartbeat", methods=["POST"])
+def heartbeat():
+
+    try:
+
+        data = request.get_json()
+
+        device_id = data.get("device_id")
+
+        firmware_version = data.get(
+            "firmware_version"
+        )
+
+        if not device_id:
+
+            return jsonify({
+                "status": "error",
+                "message": "device_id missing"
+            }), 400
+
+        conn = sqlite3.connect(DATABASE)
+
+        cursor = conn.cursor()
+
+        now = datetime.now().isoformat()
+
+        cursor.execute("""
+
+            UPDATE devices
+
+            SET
+
+                firmware_version=?,
+
+                ip_address=?,
+
+                status='online',
+
+                last_seen=?
+
+            WHERE device_id=?
+
+        """, (
+
+            firmware_version,
+
+            request.remote_addr,
+
+            now,
+
+            device_id
+        ))
+
+        conn.commit()
+
+        conn.close()
+
+        print(
+            f"[HEARTBEAT] {device_id}"
+        )
+
+        return jsonify({
+            "status": "ok"
+        })
+
+    except Exception as e:
+
+        return jsonify({
+            "status": "error",
+            "message": str(e)
+        }), 500
+
+# =========================================================
 # MAIN
 # =========================================================
 

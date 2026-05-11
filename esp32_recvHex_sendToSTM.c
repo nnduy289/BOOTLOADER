@@ -893,6 +893,93 @@ int register_device()
 }
 
 // =========================================================
+// HEARTBEAT
+// =========================================================
+
+int send_heartbeat()
+{
+    char url[128];
+
+    sprintf(
+        url,
+        SERVER_URL "/heartbeat"
+    );
+
+    char json_body[256];
+
+    sprintf(
+        json_body,
+        "{"
+        "\"device_id\":\"%s\","
+        "\"firmware_version\":\"%s\""
+        "}",
+        DEVICE_ID,
+        FW_VERSION
+    );
+
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 5000,
+    };
+
+    esp_http_client_handle_t client =
+        esp_http_client_init(&config);
+
+    esp_http_client_set_header(
+        client,
+        "Content-Type",
+        "application/json"
+    );
+
+    esp_http_client_set_post_field(
+        client,
+        json_body,
+        strlen(json_body)
+    );
+
+    esp_err_t err =
+        esp_http_client_perform(client);
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(
+            TAG,
+            "Heartbeat failed"
+        );
+
+        esp_http_client_cleanup(client);
+
+        return -1;
+    }
+
+    esp_http_client_cleanup(client);
+
+    ESP_LOGI(
+        TAG,
+        "Heartbeat sent"
+    );
+
+    return 0;
+}
+
+// =========================================================
+// HEARTBEAT TASK
+// =========================================================
+
+void heartbeat_task(void *pv)
+{
+    while (1)
+    {
+        send_heartbeat();
+
+        vTaskDelay(
+            10000 / portTICK_PERIOD_MS
+        );
+    }
+}
+
+// =========================================================
 // MAIN
 // =========================================================
 
@@ -907,6 +994,15 @@ void app_main()
     );
 
     register_device();
+
+    xTaskCreate(
+    heartbeat_task,
+    "heartbeat_task",
+    4096,
+    NULL,
+    3,
+    NULL
+    );
 
     xTaskCreate(
         ota_task,
