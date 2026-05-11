@@ -1,4 +1,7 @@
 from flask import Flask, jsonify, Response
+import sqlite3
+from flask import request
+from datetime import datetime
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, utils
 from cryptography.hazmat.primitives import serialization
@@ -8,6 +11,9 @@ import base64
 import os
 
 app = Flask(__name__)
+
+#Store information of device
+devices = {}
 
 # =========================================================
 # CONFIG
@@ -216,6 +222,59 @@ def firmware(index):
         chunk,
         mimetype="application/octet-stream"
     )
+
+# =========================================================
+# API: REGISTER DEVICE
+# =========================================================
+
+@app.route("/register", methods=["POST"])
+def register_device():
+
+    try:
+
+        data = request.get_json()
+
+        device_id = data.get("device_id")
+
+        if not device_id:
+            return jsonify({
+                "status": "error",
+                "message": "device_id missing"
+            }), 400
+
+        devices[device_id] = {
+
+            "device_id":
+                device_id,
+
+            "firmware_version":
+                data.get("firmware_version"),
+
+            "board":
+                data.get("board"),
+
+            "ip":
+                request.remote_addr,
+
+            "status":
+                "online"
+        }
+
+        print("====================================")
+        print("[DEVICE REGISTERED]")
+        print(devices[device_id])
+        print("====================================")
+
+        return jsonify({
+            "status": "ok"
+        })
+
+    except Exception as e:
+
+        return jsonify({
+            "status": "error",
+            "message": str(e)
+        }), 500
 
 # =========================================================
 # MAIN
