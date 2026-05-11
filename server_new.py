@@ -27,7 +27,7 @@ FIRMWARE_VERSION = "1.0.0"
 # CONFIG
 # =========================================================
 
-FIRMWARE_PATH = "app.hex"
+FIRMWARE_PATH = "blink_0801.hex"
 PRIVATE_KEY_PATH = "private.pem"
 
 CHUNK_SIZE = 512
