@@ -64,7 +64,7 @@ STM32
 
 #define CHUNK_SIZE     512
 
-#define ACK_TIMEOUT_MS 20
+#define ACK_TIMEOUT_MS 50
 #define LINE_RETRY_MAX 3
 
 #define MAX_LINE_SIZE  512
@@ -72,8 +72,9 @@ STM32
 static const char *TAG = "SECURE_OTA";
 
 #define DEVICE_ID "NODE_001"
-#define FW_VERSION "1.0.0"
+char g_firmware_version[16] = "0.0.0";
 
+int stm32_start_ota();
 // =========================================================
 // PUBLIC KEY
 // =========================================================
@@ -663,7 +664,7 @@ void ota_task(void *pv)
     // STM32 READY
     // =====================================================
 
-    if (stm32_wait_ready() != 0)
+    if (stm32_start_ota() != 0)
     {
         goto FAIL;
     }
@@ -823,7 +824,7 @@ int register_device()
         "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\""
         "}",
         DEVICE_ID,
-        FW_VERSION,
+        g_firmware_version,
         mac[0],
         mac[1],
         mac[2],
@@ -914,7 +915,7 @@ int send_heartbeat()
         "\"firmware_version\":\"%s\""
         "}",
         DEVICE_ID,
-        FW_VERSION
+        g_firmware_version
     );
 
     esp_http_client_config_t config = {
@@ -1001,7 +1002,7 @@ int check_update()
         "\"firmware_version\":\"%s\""
         "}",
         DEVICE_ID,
-        FW_VERSION
+        g_firmware_version
     );
 
     ESP_LOGI(
@@ -1151,12 +1152,95 @@ int check_update()
     char *latest_version =
         version_item->valuestring;
 
-    ESP_LOGI(TAG, "Current : %s", FW_VERSION);
+    ESP_LOGI(TAG, "Current : %s", g_firmware_version);
     ESP_LOGI(TAG, "Latest  : %s", latest_version);
 
     cJSON_Delete(root);
 
     return update;
+}
+
+// =========================================================
+// Get version of firmware form STM32
+// =========================================================
+int stm32_get_version(char *version_out)
+{
+    uint8_t buf[64] = {0};
+
+    uart_flush_input(UART_PORT);
+
+    uart_write_bytes(
+        UART_PORT,
+        "GET_VERSION\n",
+        12
+    );
+
+    int len = uart_read_bytes(
+        UART_PORT,
+        buf,
+        sizeof(buf) - 1,
+        2000 / portTICK_PERIOD_MS
+    );
+
+    if (len <= 0)
+    {
+        ESP_LOGE(TAG, "GET_VERSION timeout");
+        return -1;
+    }
+
+    buf[len] = 0;
+
+    ESP_LOGI(
+        TAG,
+        "STM32 RESPONSE: %s",
+        buf
+    );
+
+    char *ptr =
+        strstr((char *)buf, "VERSION:");
+
+    if (!ptr)
+    {
+        ESP_LOGE(TAG, "Invalid VERSION response");
+        return -1;
+    }
+
+    ptr += strlen("VERSION:");
+
+    strncpy(
+        version_out,
+        ptr,
+        15
+    );
+
+    version_out[15] = 0;
+
+    // remove newline
+    char *newline =
+        strchr(version_out, '\n');
+
+    if (newline)
+    {
+        *newline = 0;
+    }
+
+    return 0;
+}
+
+// =========================================================
+// Trigger OTA
+// =========================================================
+int stm32_start_ota()
+{
+    uart_flush_input(UART_PORT);
+
+    uart_write_bytes(
+        UART_PORT,
+        "START_OTA\n",
+        10
+    );
+
+    return stm32_wait_ready();
 }
 
 // =========================================================
@@ -1173,11 +1257,36 @@ void app_main()
         5000 / portTICK_PERIOD_MS
     );
 
+    if (stm32_get_version(
+        g_firmware_version) != 0)
+    {
+        ESP_LOGE(TAG, "Cannot get STM32 version");
+
+        strcpy(
+            g_firmware_version,
+            "0.0.0"
+        );
+    }
+
+    ESP_LOGI(
+        TAG,
+        "STM32 FW VERSION: %s",
+        g_firmware_version
+    );
+
     register_device();
 
     if (check_update())
     {
         ESP_LOGI(TAG, "UPDATE AVAILABLE");
+        xTaskCreate(
+        ota_task,
+        "ota_task",
+        12288,
+        NULL,
+        5,
+        NULL
+    );
     }
     else
     {
@@ -1191,14 +1300,5 @@ void app_main()
     NULL,
     3,
     NULL
-    );
-
-    xTaskCreate(
-        ota_task,
-        "ota_task",
-        12288,
-        NULL,
-        5,
-        NULL
     );
 }
