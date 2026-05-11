@@ -13,7 +13,8 @@ import os
 app = Flask(__name__)
 
 #Store information of device
-devices = {}
+DATABASE = "devices.db"
+
 
 # =========================================================
 # CONFIG
@@ -178,6 +179,47 @@ def generate_metadata():
     }
 
 # =========================================================
+# INIT DATABASE
+# =========================================================
+
+def init_database():
+
+    conn = sqlite3.connect(DATABASE)
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS devices (
+
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            device_id TEXT UNIQUE,
+
+            firmware_version TEXT,
+
+            board TEXT,
+
+            mac TEXT,
+
+            ip_address TEXT,
+
+            status TEXT,
+
+            last_seen TEXT,
+
+            created_at TEXT
+        )
+    """)
+
+    conn.commit()
+
+    conn.close()
+
+    print("====================================")
+    print("SQLite database initialized")
+    print("====================================")
+
+# =========================================================
 # API: METADATA
 # =========================================================
 
@@ -236,33 +278,92 @@ def register_device():
 
         device_id = data.get("device_id")
 
+        firmware_version = data.get(
+            "firmware_version"
+        )
+
+        board = data.get("board")
+
+        mac = data.get("mac")
+
         if not device_id:
+
             return jsonify({
                 "status": "error",
                 "message": "device_id missing"
             }), 400
 
-        devices[device_id] = {
+        conn = sqlite3.connect(DATABASE)
 
-            "device_id":
+        cursor = conn.cursor()
+
+        now = datetime.now().isoformat()
+
+        # ============================================
+        # UPSERT DEVICE
+        # ============================================
+
+        cursor.execute("""
+
+            INSERT INTO devices (
+
                 device_id,
+                firmware_version,
+                board,
+                mac,
+                ip_address,
+                status,
+                last_seen,
+                created_at
 
-            "firmware_version":
-                data.get("firmware_version"),
+            )
 
-            "board":
-                data.get("board"),
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 
-            "ip":
-                request.remote_addr,
+            ON CONFLICT(device_id)
 
-            "status":
-                "online"
-        }
+            DO UPDATE SET
+
+                firmware_version=excluded.firmware_version,
+
+                board=excluded.board,
+
+                mac=excluded.mac,
+
+                ip_address=excluded.ip_address,
+
+                status='online',
+
+                last_seen=excluded.last_seen
+
+        """, (
+
+            device_id,
+
+            firmware_version,
+
+            board,
+
+            mac,
+
+            request.remote_addr,
+
+            "online",
+
+            now,
+
+            now
+        ))
+
+        conn.commit()
+
+        conn.close()
 
         print("====================================")
         print("[DEVICE REGISTERED]")
-        print(devices[device_id])
+        print(f"DEVICE : {device_id}")
+        print(f"VERSION: {firmware_version}")
+        print(f"IP     : {request.remote_addr}")
         print("====================================")
 
         return jsonify({
@@ -277,11 +378,52 @@ def register_device():
         }), 500
 
 # =========================================================
+# API: GET DEVICES
+# =========================================================
+
+@app.route("/devices")
+def get_devices():
+
+    conn = sqlite3.connect(DATABASE)
+
+    conn.row_factory = sqlite3.Row
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+
+        SELECT
+            device_id,
+            firmware_version,
+            board,
+            mac,
+            ip_address,
+            status,
+            last_seen
+        FROM devices
+
+    """)
+
+    rows = cursor.fetchall()
+
+    conn.close()
+
+    devices = []
+
+    for row in rows:
+
+        devices.append(dict(row))
+
+    return jsonify(devices)
+
+# =========================================================
 # MAIN
 # =========================================================
 
 if __name__ == "__main__":
-
+    
+    init_database()
+    
     build_firmware_chunks()
 
     app.run(
