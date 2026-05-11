@@ -45,6 +45,8 @@ STM32
 
 #include "cJSON.h"
 
+#include "esp_mac.h"
+
 // =========================================================
 // CONFIG
 // =========================================================
@@ -68,6 +70,9 @@ STM32
 #define MAX_LINE_SIZE  512
 
 static const char *TAG = "SECURE_OTA";
+
+#define DEVICE_ID "NODE_001"
+#define FW_VERSION "1.0.0"
 
 // =========================================================
 // PUBLIC KEY
@@ -791,6 +796,103 @@ FAIL:
 }
 
 // =========================================================
+// REGISTER DEVICE
+// =========================================================
+
+int register_device()
+{
+    char url[128];
+
+    sprintf(
+        url,
+        SERVER_URL "/register"
+    );
+
+    uint8_t mac[6];
+
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+
+    char json_body[512];
+
+    sprintf(
+        json_body,
+        "{"
+        "\"device_id\":\"%s\","
+        "\"firmware_version\":\"%s\","
+        "\"board\":\"ESP32_GATEWAY\","
+        "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\""
+        "}",
+        DEVICE_ID,
+        FW_VERSION,
+        mac[0],
+        mac[1],
+        mac[2],
+        mac[3],
+        mac[4],
+        mac[5]
+    );
+
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 5000,
+    };
+
+    esp_http_client_handle_t client =
+        esp_http_client_init(&config);
+
+    esp_http_client_set_header(
+        client,
+        "Content-Type",
+        "application/json"
+    );
+
+    esp_http_client_set_post_field(
+        client,
+        json_body,
+        strlen(json_body)
+    );
+
+    esp_err_t err =
+        esp_http_client_perform(client);
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(
+            TAG,
+            "Register failed"
+        );
+
+        esp_http_client_cleanup(client);
+
+        return -1;
+    }
+
+    int status =
+        esp_http_client_get_status_code(client);
+
+    esp_http_client_cleanup(client);
+
+    if (status == 200)
+    {
+        ESP_LOGI(
+            TAG,
+            "Device registered"
+        );
+
+        return 0;
+    }
+
+    ESP_LOGE(
+        TAG,
+        "Register HTTP error: %d",
+        status
+    );
+
+    return -1;
+}
+
+// =========================================================
 // MAIN
 // =========================================================
 
@@ -803,6 +905,8 @@ void app_main()
     vTaskDelay(
         5000 / portTICK_PERIOD_MS
     );
+
+    register_device();
 
     xTaskCreate(
         ota_task,
