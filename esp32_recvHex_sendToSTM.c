@@ -75,6 +75,7 @@ static const char *TAG = "SECURE_OTA";
 char g_firmware_version[16] = "0.0.0";
 
 int stm32_start_ota();
+int stm32_set_version(const char *version);
 // =========================================================
 // PUBLIC KEY
 // =========================================================
@@ -615,15 +616,42 @@ int process_chunk_stream(
 // COMMIT / ABORT
 // =========================================================
 
-void stm32_commit()
+int stm32_commit()
 {
+    uint8_t buf[64] = {0};
+
+    uart_flush_input(UART_PORT);
+
     uart_write_bytes(
         UART_PORT,
         "COMMIT\n",
         7
     );
 
-    ESP_LOGI(TAG, "COMMIT sent");
+    int len = uart_read_bytes(
+        UART_PORT,
+        buf,
+        sizeof(buf) - 1,
+        3000 / portTICK_PERIOD_MS
+    );
+
+    if (len <= 0)
+    {
+        ESP_LOGE(TAG, "COMMIT timeout");
+        return -1;
+    }
+
+    buf[len] = 0;
+
+    if (strstr((char*)buf, "COMMIT_OK"))
+    {
+        ESP_LOGI(TAG, "COMMIT OK");
+        return 0;
+    }
+
+    ESP_LOGE(TAG, "COMMIT FAIL");
+
+    return -1;
 }
 
 void stm32_abort()
@@ -781,9 +809,21 @@ void ota_task(void *pv)
     // COMMIT
     // =====================================================
 
-    stm32_commit();
+    if (stm32_set_version(meta.version) != 0)
+    {
+        ESP_LOGE(TAG, "SET VERSION FAIL");
+        goto FAIL;
+    }
+
+    if (stm32_commit() != 0)
+    {
+        ESP_LOGE(TAG, "COMMIT FAIL");
+        goto FAIL;
+    }
 
     ESP_LOGI(TAG, "OTA SUCCESS");
+
+
 
     vTaskDelete(NULL);
 
@@ -1241,6 +1281,48 @@ int stm32_start_ota()
     );
 
     return stm32_wait_ready();
+}
+
+int stm32_set_version(const char *version)
+{
+    char cmd[64];
+
+    uint8_t buf[64] = {0};
+
+    sprintf(
+        cmd,
+        "SET_VERSION:%s\n",
+        version
+    );
+
+    uart_flush_input(UART_PORT);
+
+    uart_write_bytes(
+        UART_PORT,
+        cmd,
+        strlen(cmd)
+    );
+
+    int len = uart_read_bytes(
+        UART_PORT,
+        buf,
+        sizeof(buf) - 1,
+        2000 / portTICK_PERIOD_MS
+    );
+
+    if (len <= 0)
+    {
+        return -1;
+    }
+
+    buf[len] = 0;
+
+    if (strstr((char*)buf, "VERSION_OK"))
+    {
+        return 0;
+    }
+
+    return -1;
 }
 
 // =========================================================

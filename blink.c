@@ -36,6 +36,9 @@
 #define OTA_BUTTON_PORT GPIOA
 #define OTA_BUTTON_PIN  0
 
+char pending_version[16] = {0};
+uint32_t g_ota_target_slot = 0;
+
 /* =========================================================
  *                      OTA STATE
  * =========================================================
@@ -577,6 +580,8 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     char line[600];
 
     target_slot = Get_Inactive_Slot(meta);
+		
+		g_ota_target_slot = target_slot;
 
     meta->ota_state = OTA_STATE_UPDATING;
 
@@ -650,7 +655,9 @@ void OTA_From_UART(Boot_Metadata_t *meta)
 
         while (1);
     }
-
+		
+		
+		/*
     meta->rollback_addr = meta->active_addr;
 
     meta->active_addr = target_slot;
@@ -662,8 +669,8 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     Metadata_Write(meta);
 
     UART_SendString("DONE\n");
-	
-    //NVIC_SystemReset();
+		*/
+
 }
 
 void UART_Command_Loop(Boot_Metadata_t *meta)
@@ -687,7 +694,7 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
         {
             char response[64];
 
-            sprintf(
+           sprintf(
                 response,
                 "VERSION:%s\n",
                 meta->firmware_version
@@ -697,7 +704,25 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
 
             continue;
         }
+				
+				// =====================================
+        // SET_VERSION
+        // =====================================
+				if (strncmp(line, "SET_VERSION:", 12) == 0)
+				{
+						memset(pending_version, 0, sizeof(pending_version));
 
+						strncpy(
+								pending_version,
+								line + 12,
+								sizeof(pending_version) - 1
+						);
+
+						UART_SendString("VERSION_OK\n");
+
+						continue;
+				}
+				
         // =====================================
         // START_OTA
         // =====================================
@@ -706,9 +731,43 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
         {
 
             OTA_From_UART(meta);
-            Jump_To_App(meta->active_addr);
+            
             //continue;
         }
+				if (strcmp(line, "COMMIT") == 0)
+				{
+						if (g_ota_target_slot == 0)
+						{
+								UART_SendString("COMMIT_FAIL\n");
+								continue;
+						}
+
+						meta->rollback_addr = meta->active_addr;
+
+						meta->active_addr = g_ota_target_slot;
+
+						meta->ota_state = OTA_STATE_PENDING;
+
+						strncpy(
+								meta->firmware_version,
+								pending_version,
+								sizeof(meta->firmware_version) - 1
+						);
+
+						meta->firmware_version[
+								sizeof(meta->firmware_version) - 1
+						] = 0;
+
+						meta->crc = Calc_Metadata_CRC(meta);
+
+						Metadata_Write(meta);
+
+						UART_SendString("COMMIT_OK\n");
+						
+						Jump_To_App(meta->active_addr);
+								
+						//NVIC_SystemReset();
+				}
     }
 }
 
@@ -739,19 +798,21 @@ int main(void)
 
         Metadata_Read(&meta);
     }
-/*
+
     if (meta.ota_state == OTA_STATE_PENDING)
     {
         Rollback(&meta);
 
         Metadata_Read(&meta);
+				//Jump_To_App(meta.active_addr);
     }
-*/
+
     if (!Firmware_Is_Valid(meta.active_addr))
     {
         Rollback(&meta);
 
         Metadata_Read(&meta);
+				Jump_To_App(meta.active_addr);
     }
 
     UART_Command_Loop(&meta);
