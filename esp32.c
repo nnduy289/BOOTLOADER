@@ -54,8 +54,8 @@ STM32
 #define WIFI_SSID      "Pham Huong"
 #define WIFI_PASS      "manh1110@"
 
-// #define WIFI_SSID      "ZONE FOURT"
-// #define WIFI_PASS      "12345678"
+// #define WIFI_SSID      "dongdua861"
+// #define WIFI_PASS      ""
 
 #define SERVER_URL     "http://192.168.1.5:5000"
 
@@ -122,7 +122,7 @@ typedef struct
 {
     uint32_t active_addr;
     uint32_t rollback_addr;
-
+    uint32_t ota_addr; 
     char version[16];
 
 } stm32_metadata_t;
@@ -1420,18 +1420,20 @@ int stm32_get_metadata(stm32_metadata_t *meta)
 
     unsigned long active;
     unsigned long rollback;
+    unsigned long ota_addr;
 
     char version[16];
 
     int ret = sscanf(
         ptr,
-        "%lx,%lx,%15s",
+        "%lx,%lx,%lx,%15s",
         &active,
         &rollback,
+        &ota_addr,
         version
     );
 
-    if (ret != 3)
+    if (ret != 4)
     {
         ESP_LOGE(TAG, "META parse fail");
 
@@ -1440,6 +1442,7 @@ int stm32_get_metadata(stm32_metadata_t *meta)
 
     meta->active_addr = (uint32_t)active;
     meta->rollback_addr = (uint32_t)rollback;
+    meta->ota_addr = (uint32_t)ota_addr;
 
     strcpy(
         meta->version,

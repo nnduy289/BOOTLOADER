@@ -24,6 +24,7 @@
 
 #define SLOT_A_ADDR        0x08004000
 #define SLOT_B_ADDR        0x08010000
+#define SLOT_C_ADDR        0x0801C000
 
 #define FLASH_END_ADDR     0x08020000
 
@@ -76,9 +77,11 @@ typedef struct
 
     uint32_t active_addr;
     uint32_t rollback_addr;
+    uint32_t ota_addr;
 
     uint32_t slotA_addr;
     uint32_t slotB_addr;
+    uint32_t slotC_addr;
 
     uint32_t ota_state;
 
@@ -140,8 +143,10 @@ uint32_t Calc_Metadata_CRC(Boot_Metadata_t *meta)
     crc ^= meta->magic;
     crc ^= meta->active_addr;
     crc ^= meta->rollback_addr;
+    crc ^= meta->ota_addr;
     crc ^= meta->slotA_addr;
     crc ^= meta->slotB_addr;
+    crc ^= meta->slotC_addr;
     crc ^= meta->ota_state;
     crc ^= meta->boot_flag;
 
@@ -278,10 +283,12 @@ void Metadata_Init_Default(void)
     meta.magic = METADATA_MAGIC;
 
     meta.active_addr   = SLOT_A_ADDR;
-    meta.rollback_addr = SLOT_A_ADDR;
-
+    meta.rollback_addr = SLOT_B_ADDR;
+    meta.ota_addr      = SLOT_C_ADDR;
+    
     meta.slotA_addr = SLOT_A_ADDR;
     meta.slotB_addr = SLOT_B_ADDR;
+    meta.slotC_addr = SLOT_C_ADDR;
 
     meta.ota_state = OTA_STATE_VALID;
     meta.boot_flag = BOOT_FLAG_NORMAL;
@@ -684,9 +691,10 @@ int main(void)
 
                 sprintf(
                     response,
-                    "META:%08lX,%08lX,%s\n",
+                    "META:%08lX,%08lX,%08lX,%s\n",
                     meta.active_addr,
                     meta.rollback_addr,
+                    meta.ota_addr,
                     meta.firmware_version
                 );
 

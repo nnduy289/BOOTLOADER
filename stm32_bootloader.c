@@ -10,6 +10,7 @@
  * 0x08003C00 ---------------- Metadata (1KB)
  * 0x08004000 ---------------- Slot A
  * 0x08010000 ---------------- Slot B
+ * 0x0801C000 ---------------- Slot C
  * 0x08020000 ---------------- Flash End
  *
  * =========================================================
@@ -24,6 +25,7 @@
 
 #define SLOT_A_ADDR        0x08004000
 #define SLOT_B_ADDR        0x08010000
+#define SLOT_C_ADDR        0x0801C000 
 
 #define FLASH_END_ADDR     0x08020000
 
@@ -75,10 +77,11 @@ typedef struct
 
     uint32_t active_addr;
     uint32_t rollback_addr;
+    uint32_t ota_addr; //for receiving OTA data directly to flash
 
     uint32_t slotA_addr;
     uint32_t slotB_addr;
-
+    uint32_t slotC_addr;
     uint32_t ota_state;
 
     uint32_t boot_flag;
@@ -151,8 +154,10 @@ uint32_t Calc_Metadata_CRC(Boot_Metadata_t *meta)
     crc ^= meta->magic;
     crc ^= meta->active_addr;
     crc ^= meta->rollback_addr;
+    crc ^= meta->ota_addr;
     crc ^= meta->slotA_addr;
     crc ^= meta->slotB_addr;
+    crc ^= meta->slotC_addr;
     crc ^= meta->ota_state;
     crc ^= meta->boot_flag;
 
@@ -237,9 +242,18 @@ void Flash_Erase_Slot(uint32_t slot_addr)
     {
         end_addr = SLOT_B_ADDR;
     }
-    else
+    else if (slot_addr == SLOT_B_ADDR)
+    {
+        end_addr = SLOT_C_ADDR;
+    }
+    else if (slot_addr == SLOT_C_ADDR)
     {
         end_addr = FLASH_END_ADDR;
+    }
+    else
+    {
+        Flash_Lock();
+        return;
     }
 
     for (uint32_t addr = slot_addr;
@@ -289,10 +303,12 @@ void Metadata_Init_Default(void)
     meta.magic = METADATA_MAGIC;
 
     meta.active_addr   = SLOT_A_ADDR;
-    meta.rollback_addr = SLOT_A_ADDR;
+    meta.rollback_addr = SLOT_B_ADDR;
+    meta.ota_addr = SLOT_C_ADDR;
 
     meta.slotA_addr = SLOT_A_ADDR;
     meta.slotB_addr = SLOT_B_ADDR;
+    meta.slotC_addr = SLOT_C_ADDR;
 
     meta.ota_state = OTA_STATE_VALID;
     meta.boot_flag = BOOT_FLAG_NORMAL;
@@ -326,14 +342,9 @@ void Rollback(Boot_Metadata_t *meta)
  * =========================================================
  */
 
-uint32_t Get_Inactive_Slot(Boot_Metadata_t *meta)
+uint32_t Get_OTA_Slot(Boot_Metadata_t *meta)
 {
-    if (meta->active_addr == SLOT_A_ADDR)
-    {
-        return SLOT_B_ADDR;
-    }
-
-    return SLOT_A_ADDR;
+    return meta->ota_addr;
 }
 
 /* =========================================================
@@ -407,38 +418,6 @@ void UART_SendString(char *s)
 
     while (!(USART1->SR & USART_SR_TC));
 }
-
-// int UART_ReadLine(char *buf, int max_len)
-// {
-//     int idx = 0;
-
-//     uint32_t timeout = 3000000;
-
-//     while (timeout--)
-//     {
-//         uint8_t c;
-
-//         if (UART_ReadByte(&c))
-//         {
-//             if (c == '\r')
-//                 continue;
-
-//             if (c == '\n')
-//             {
-//                 buf[idx] = 0;
-
-//                 return 1;
-//             }
-
-//             if (idx < max_len - 1)
-//             {
-//                 buf[idx++] = c;
-//             }
-//         }
-//     }
-
-//     return 0;
-// }
 
 int UART_ReadLine(
     char *buf,
@@ -671,9 +650,9 @@ void OTA_From_UART(Boot_Metadata_t *meta)
 
     char line[600];
 
-    target_slot = Get_Inactive_Slot(meta);
+    target_slot = Get_OTA_Slot(meta);
 		
-		g_ota_target_slot = target_slot;
+	g_ota_target_slot = target_slot;
 
     meta->ota_state = OTA_STATE_UPDATING;
 
@@ -683,11 +662,20 @@ void OTA_From_UART(Boot_Metadata_t *meta)
 
     Flash_Erase_Slot(target_slot);
     UART_SendString("READY\n");
+    //============================
+    //TODO: add timeout and retry mechanism
+    //============================
+    
     while (1)
     {
         if (!UART_ReadLine(line, sizeof(line), 3000))
         {
-            continue;
+            //TIMEOUT
+            meta->ota_state = OTA_STATE_PENDING;
+            meta->boot_flag = BOOT_FLAG_PENDING_APP;
+            Metadata_Write(meta);
+            break;
+           
         }
 
         if (!Hex_ParseLine(line, &rec))
@@ -756,7 +744,7 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
     {
         if (!UART_ReadLine(
                 line,
-                sizeof(line)))
+                sizeof(line), 3000))
         {
             continue;
         }
@@ -787,8 +775,8 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
                         continue;
                 }
 
+                meta->ota_addr = meta->rollback_addr;
                 meta->rollback_addr = meta->active_addr;
-
                 meta->active_addr = g_ota_target_slot;
 
                 strncpy(
@@ -846,7 +834,7 @@ int main(void)
     // }
 
     
-
+    //rollback if firmware not valid in OTA slot, not rollback when crash firmware
     if (meta.ota_state == OTA_STATE_ROLLBACK)
     {
         if(Firmware_Is_Valid(meta.active_addr))
@@ -854,19 +842,11 @@ int main(void)
             meta.ota_state = OTA_STATE_VALID;
             meta.crc = Calc_Metadata_CRC(&meta);
             Metadata_Write(&meta);
-        }
-        else
-        {
-            if(meta.active_addr == SLOT_A_ADDR){
-                meta.rollback_addr = SLOT_B_ADDR;
-            }else{
-                meta.rollback_addr = SLOT_A_ADDR;
-            }
+            NVIC_SystemReset();
+        }else{
             Rollback(&meta);
+            NVIC_SystemReset();
         }
-
-        Metadata_Read(&meta);
-        NVIC_SystemReset();
     }
     
     if (meta.boot_flag == BOOT_FLAG_OTA_REQUEST)
@@ -876,12 +856,21 @@ int main(void)
 
         Metadata_Write(&meta);
         OTA_From_UART(&meta);
-        UART_Command_Loop(&meta);
+        if(meta.boot_flag == BOOT_FLAG_NORMAL){
+            UART_Command_Loop(&meta);
+        }
     }
+    if(meta.boot_flag == BOOT_FLAG_PENDING_APP)
+        {
+            meta.boot_flag = BOOT_FLAG_NORMAL;
+            Metadata_Write(&meta);
+            NVIC_SystemReset();
+        }
+        
     
-    {
-        Jump_To_App(meta.active_addr);
-    }
+    
+    Jump_To_App(meta.active_addr);
+    
    }
    
 }
