@@ -4,21 +4,21 @@ SECURE OTA ESP32 -> STM32
 ARCHITECTURE
 
 SERVER
-  ├── metadata (SHA256 + RSA signature)
-  └── /firmware/<chunk>
+  +-- metadata (SHA256 + RSA signature)
+  +-- /firmware/<chunk>
 
 ESP32
-  ├── GET metadata
-  ├── GET chunk
-  ├── SHA256 realtime update
-  ├── RSA verify
-  ├── UART line-by-line
-  └── COMMIT / ABORT
+  +-- GET metadata
+  +-- GET chunk
+  +-- SHA256 realtime update
+  +-- RSA verify
+  +-- UART line-by-line
+  +-- COMMIT / ABORT
 
 STM32
-  ├── receive HEX line
-  ├── flash inactive slot
-  └── activate after COMMIT
+  +-- receive HEX line
+  +-- flash inactive slot
+  +-- activate after COMMIT
 =========================================================
 */
 
@@ -57,6 +57,9 @@ STM32
 // #define WIFI_SSID      "dongdua861"
 // #define WIFI_PASS      ""
 
+// #define WIFI_SSID      "Zone Six 10NTP"
+// #define WIFI_PASS      "10nguyentriphuong"
+
 #define SERVER_URL     "http://192.168.1.5:5000"
 
 #define UART_PORT      UART_NUM_1
@@ -76,6 +79,7 @@ static const char *TAG = "SECURE_OTA";
 
 #define DEVICE_ID "NODE_001"
 char g_firmware_version[16] = "0.0.0";
+
 bool g_ota_running = false;
 
 int stm32_start_ota();
@@ -115,6 +119,22 @@ typedef struct
 
 } ota_metadata_t;
 
+const char* slot_name(uint32_t addr)
+{
+    switch(addr)
+    {
+        case 0x08004000:
+            return "SLOT_A";
+
+        case 0x08010000:
+            return "SLOT_B";
+        case 0x0801C000:
+            return "SLOT_C";
+        default:
+            return "UNKNOWN";
+    }
+}
+
 // =========================================================
 // STM32 METADATA
 // =========================================================
@@ -126,7 +146,8 @@ typedef struct
     char version[16];
 
 } stm32_metadata_t;
-
+stm32_metadata_t g_stm32_meta;
+int stm32_get_metadata(stm32_metadata_t *meta);
 int compare_version(
     const char *current,
     const char *latest);
@@ -900,7 +921,9 @@ void ota_task(void *pv)
 
     ESP_LOGI(TAG, "OTA SUCCESS");
 
+   
     // update local firmware version
+     stm32_get_metadata(&g_stm32_meta); //update firmware information from STM32
     strcpy(
         g_firmware_version,
         meta.version
@@ -940,16 +963,51 @@ int register_device()
 
     char json_body[512];
 
+    // sprintf(
+    //     json_body,
+    //     "{"
+    //     "\"device_id\":\"%s\","
+    //     "\"firmware_version\":\"%s\","
+    //     "\"board\":\"ESP32_GATEWAY\","
+    //     "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\""
+    //     "}",
+    //     DEVICE_ID,
+    //     g_firmware_version,
+    //     mac[0],
+    //     mac[1],
+    //     mac[2],
+    //     mac[3],
+    //     mac[4],
+    //     mac[5]
+    // );
+
     sprintf(
         json_body,
         "{"
         "\"device_id\":\"%s\","
         "\"firmware_version\":\"%s\","
+
+        "\"active_addr\":\"0x%08lX\","
+        "\"rollback_addr\":\"0x%08lX\","
+        "\"ota_addr\":\"0x%08lX\","
+
+        "\"active_slot\":\"%s\","
+        "\"rollback_slot\":\"%s\","
+
         "\"board\":\"ESP32_GATEWAY\","
         "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\""
         "}",
+
         DEVICE_ID,
         g_firmware_version,
+
+        g_stm32_meta.active_addr,
+        g_stm32_meta.rollback_addr,
+        g_stm32_meta.ota_addr,
+
+        slot_name(g_stm32_meta.active_addr),
+        slot_name(g_stm32_meta.rollback_addr),
+
         mac[0],
         mac[1],
         mac[2],
@@ -1033,21 +1091,47 @@ int send_heartbeat()
 
     char json_body[256];
 
+    // sprintf(
+    //     json_body,
+    //     "{"
+    //     "\"device_id\":\"%s\","
+    //     "\"firmware_version\":\"%s\""
+    //     "}",
+    //     DEVICE_ID,
+    //     g_firmware_version
+    // );
+
     sprintf(
         json_body,
         "{"
         "\"device_id\":\"%s\","
-        "\"firmware_version\":\"%s\""
+        "\"firmware_version\":\"%s\","
+
+        "\"active_addr\":\"0x%08lX\","
+        "\"rollback_addr\":\"0x%08lX\","
+        "\"ota_addr\":\"0x%08lX\","
+
+        "\"active_slot\":\"%s\","
+        "\"rollback_slot\":\"%s\""
+
         "}",
+
         DEVICE_ID,
-        g_firmware_version
+        g_firmware_version,
+
+        g_stm32_meta.active_addr,
+        g_stm32_meta.rollback_addr,
+        g_stm32_meta.ota_addr,
+
+        slot_name(g_stm32_meta.active_addr),
+        slot_name(g_stm32_meta.rollback_addr)
     );
 
-    esp_http_client_config_t config = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .timeout_ms = 5000,
-    };
+        esp_http_client_config_t config = {
+            .url = url,
+            .method = HTTP_METHOD_POST,
+            .timeout_ms = 5000,
+};
 
     esp_http_client_handle_t client =
         esp_http_client_init(&config);
@@ -1514,7 +1598,7 @@ void ota_monitor_task(void *pv)
 {
     while (1)
     {
-        // tránh chạy nhiều OTA cùng lúc
+        // tr�nh ch?y nhi?u OTA c�ng l�c
         if (!g_ota_running)
         {
             ESP_LOGI(
@@ -1549,7 +1633,7 @@ void ota_monitor_task(void *pv)
             }
         }
 
-        // check mỗi 10 giây
+        // check m?i 10 gi�y
         vTaskDelay(
             pdMS_TO_TICKS(10000)
         );
@@ -1629,11 +1713,21 @@ void app_main()
     stm32_metadata_t stm32_meta;
 
     if (stm32_get_metadata(&stm32_meta) != 0)
-    {
+    {   
+        memcpy(
+        &g_stm32_meta,
+        &stm32_meta,
+        sizeof(stm32_metadata_t)
+);
         ESP_LOGE(TAG, "Cannot get STM32 metadata");
     }
     else
     {
+        memcpy(
+        &g_stm32_meta,
+        &stm32_meta,
+        sizeof(stm32_metadata_t)
+        );
         ESP_LOGI(
             TAG,
             "ACTIVE ADDR   : 0x%08lX",
