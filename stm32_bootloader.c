@@ -1,7 +1,7 @@
 #include "stm32f10x.h"
 #include <stdint.h>
 #include <string.h>
-
+#include <stdbool.h>
 /* =========================================================
  *                    FLASH LAYOUT
  * =========================================================
@@ -650,6 +650,17 @@ void OTA_From_UART(Boot_Metadata_t *meta)
 
     char line[600];
 
+    bool first_data_checked = false;
+    
+    uint32_t slot_end;
+
+    if(target_slot == SLOT_A_ADDR)
+        slot_end = SLOT_B_ADDR;
+    else if(target_slot == SLOT_B_ADDR)
+        slot_end = SLOT_C_ADDR;
+    else
+        slot_end = FLASH_END_ADDR;
+    
     target_slot = Get_OTA_Slot(meta);
 		
 	g_ota_target_slot = target_slot;
@@ -691,8 +702,25 @@ void OTA_From_UART(Boot_Metadata_t *meta)
 
             real_addr = extended_addr + rec.address;
 
+            if (!first_data_checked)
+            {
+                first_data_checked = true;
+
+                if (real_addr != target_slot)
+                {
+                    UART_SendString("Wrong OTA Address\n");
+
+                    meta->ota_state = OTA_STATE_ROLLBACK;
+                    meta->crc = Calc_Metadata_CRC(meta);
+
+                    Metadata_Write(meta);
+
+                    NVIC_SystemReset();
+                }
+            }
+
             if ((real_addr >= target_slot) &&
-                (real_addr < FLASH_END_ADDR))
+                (real_addr < slot_end))
             {
                 Flash_Write(real_addr,
                             rec.data,

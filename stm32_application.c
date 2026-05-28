@@ -231,9 +231,18 @@ void Flash_Erase_Slot(uint32_t slot_addr)
     {
         end_addr = SLOT_B_ADDR;
     }
-    else
+    else if (slot_addr == SLOT_B_ADDR)
+    {
+        end_addr = SLOT_C_ADDR;
+    }
+    else if (slot_addr == SLOT_C_ADDR)
     {
         end_addr = FLASH_END_ADDR;
+    }
+    else
+    {
+        Flash_Lock();
+        return;
     }
 
     for (uint32_t addr = slot_addr;

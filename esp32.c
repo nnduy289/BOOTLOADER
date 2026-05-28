@@ -4,21 +4,21 @@ SECURE OTA ESP32 -> STM32
 ARCHITECTURE
 
 SERVER
-  +-- metadata (SHA256 + RSA signature)
-  +-- /firmware/<chunk>
+  ├── metadata (SHA256 + RSA signature)
+  └── /firmware/<chunk>
 
 ESP32
-  +-- GET metadata
-  +-- GET chunk
-  +-- SHA256 realtime update
-  +-- RSA verify
-  +-- UART line-by-line
-  +-- COMMIT / ABORT
+  ├── GET metadata
+  ├── GET chunk
+  ├── SHA256 realtime update
+  ├── RSA verify
+  ├── UART line-by-line
+  └── COMMIT / ABORT
 
 STM32
-  +-- receive HEX line
-  +-- flash inactive slot
-  +-- activate after COMMIT
+  ├── receive HEX line
+  ├── flash inactive slot
+  └── activate after COMMIT
 =========================================================
 */
 
@@ -492,6 +492,11 @@ int wait_ack()
         return -1;
     }
 
+    if(strstr((char *)buf, "Wrong OTA Address")){
+        return -2;
+    }
+    
+
     ESP_LOGE(TAG, "ACK unknown: %s", buf);
 
     return -1;
@@ -524,11 +529,18 @@ int send_hex_line(char *line)
 
         ESP_LOGI(TAG, "SEND: %s", line);
 
-        if (wait_ack() == 0)
-        {
-            ESP_LOGI(TAG, "ACK OK");
-            return 0;
-        }
+        int8_t ack = wait_ack();
+
+         if (ack == 0)
+         {
+             ESP_LOGI(TAG, "ACK OK");
+             return 0;
+         }
+         else if(ack == -2)
+         {
+             ESP_LOGE(TAG, "STM32 Wrong OTA Address");
+             return -1;
+         }
 
         retry++;
 
@@ -1598,7 +1610,7 @@ void ota_monitor_task(void *pv)
 {
     while (1)
     {
-        // tr�nh ch?y nhi?u OTA c�ng l�c
+        // tránh chạy nhiều OTA cùng lúc
         if (!g_ota_running)
         {
             ESP_LOGI(
@@ -1633,7 +1645,7 @@ void ota_monitor_task(void *pv)
             }
         }
 
-        // check m?i 10 gi�y
+        // check mỗi 10 giây
         vTaskDelay(
             pdMS_TO_TICKS(10000)
         );
