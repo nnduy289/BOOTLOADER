@@ -60,6 +60,9 @@ STM32
 // #define WIFI_SSID      "Zone Six 10NTP"
 // #define WIFI_PASS      "10nguyentriphuong"
 
+// #define WIFI_SSID      "iQOO Z9 Turbo"
+// #define WIFI_PASS      "cuduycutehehe"
+
 #define SERVER_URL     "http://192.168.1.5:5000"
 
 #define UART_PORT      UART_NUM_1
@@ -75,6 +78,11 @@ STM32
 
 #define MAX_LINE_SIZE  512
 
+#define SLOT_A_ADDR        0x08004000
+#define SLOT_B_ADDR        0x08010000
+#define SLOT_C_ADDR        0x0801C000 
+
+
 static const char *TAG = "SECURE_OTA";
 
 #define DEVICE_ID "NODE_001"
@@ -82,8 +90,23 @@ char g_firmware_version[16] = "0.0.0";
 
 bool g_ota_running = false;
 
+/* =========================================================
+ *                      OTA STATE
+ * =========================================================
+ */
+
+typedef enum
+{
+    FW_STATE_VALID      = 0,
+    FW_STATE_UPDATING   = 1,
+    FW_STATE_PENDING    = 2,
+    FW_STATE_ROLLBACK   = 3,
+    FW_STATE_IDLE       = 4
+} FirmwareState_t;
+
 int stm32_start_ota();
 int stm32_set_version(const char *version);
+
 // =========================================================
 // PUBLIC KEY
 // =========================================================
@@ -123,13 +146,34 @@ const char* slot_name(uint32_t addr)
 {
     switch(addr)
     {
-        case 0x08004000:
+        case SLOT_A_ADDR:
             return "SLOT_A";
 
-        case 0x08010000:
+        case SLOT_B_ADDR:
             return "SLOT_B";
-        case 0x0801C000:
+        case SLOT_C_ADDR:
             return "SLOT_C";
+        default:
+            return "UNKNOWN";
+    }
+}
+
+const char* state_to_string(uint32_t state)
+{
+    switch(state)
+    {
+        case FW_STATE_VALID:
+            return "VALID";
+
+        case FW_STATE_UPDATING:
+            return "UPDATING";
+
+        case FW_STATE_PENDING:
+            return "PENDING";
+
+        case FW_STATE_ROLLBACK:
+            return "ROLLBACK";
+
         default:
             return "UNKNOWN";
     }
@@ -142,12 +186,24 @@ typedef struct
 {
     uint32_t active_addr;
     uint32_t rollback_addr;
-    uint32_t ota_addr; 
-    char version[16];
+    uint32_t ota_addr;
+
+    uint32_t firmware_state;
+
+    uint32_t boot_confirmed;
+
+    uint32_t boot_fail_count;
+
+    char slot_a_version[16];
+    char slot_b_version[16];
+    char slot_c_version[16];
 
 } stm32_metadata_t;
+
 stm32_metadata_t g_stm32_meta;
+const char* get_active_version(const stm32_metadata_t *meta);
 int stm32_get_metadata(stm32_metadata_t *meta);
+int refresh_stm32_metadata(void);
 int compare_version(
     const char *current,
     const char *latest);
@@ -668,7 +724,7 @@ int process_chunk_stream(
 }
 
 // =========================================================
-// COMMIT / ABORT
+// COMMIT / ABORT / CONFIRM BOOT
 // =========================================================
 
 int stm32_commit()
@@ -705,6 +761,44 @@ int stm32_commit()
     }
 
     ESP_LOGE(TAG, "COMMIT FAIL");
+
+    return -1;
+}
+
+int stm32_confirm_boot()
+{
+    uint8_t buf[64] = {0};
+
+    uart_flush_input(UART_PORT);
+
+    uart_write_bytes(
+        UART_PORT,
+        "CONFIRM_BOOT\n",
+        12
+    );
+
+    int len = uart_read_bytes(
+        UART_PORT,
+        buf,
+        sizeof(buf) - 1,
+        3000 / portTICK_PERIOD_MS
+    );
+
+    if (len <= 0)
+    {
+        ESP_LOGE(TAG, "CONFIRM_BOOT timeout");
+        return -1;
+    }
+
+    buf[len] = 0;
+
+    if (strstr((char*)buf, "BOOT_CONFIRMED"))
+    {
+        ESP_LOGI(TAG, "BOOT_CONFIRMED OK");
+        return 0;
+    }
+
+    ESP_LOGE(TAG, "CONFIRM_BOOT FAIL");
 
     return -1;
 }
@@ -776,7 +870,7 @@ int stm32_wait_ready_commit()
 void ota_task(void *pv)
 {
     ota_metadata_t meta;
-
+    stm32_metadata_t stm_meta;
     uint8_t chunk[CHUNK_SIZE];
 
     uint8_t calc_hash[32];
@@ -791,6 +885,21 @@ void ota_task(void *pv)
     {
         goto FAIL;
     }
+
+    // =====================================================
+    // CHECK STATUS OF STM32
+    // =====================================================
+    // if (stm32_get_metadata(&stm_meta) != 0)
+    // {
+    //     goto FAIL;
+    // }
+
+    // if(stm_meta.firmware_state == 1)
+    // {
+    //     ESP_LOGE(TAG, "STM32 already has new firmware");
+    // }else{
+    //     goto FAIL;
+    // }
 
     // =====================================================
     // STM32 READY
@@ -933,14 +1042,27 @@ void ota_task(void *pv)
 
     ESP_LOGI(TAG, "OTA SUCCESS");
 
-   
-    // update local firmware version
-     stm32_get_metadata(&g_stm32_meta); //update firmware information from STM32
-    strcpy(
-        g_firmware_version,
-        meta.version
-    );
+    // if(stm32_confirm_boot() != 0)
+    // {
+    //     ESP_LOGE(TAG, "BOOT CONFIRM FAIL");
+    //     goto FAIL;
+    // }
 
+    // update local firmware version
+    stm32_get_metadata(&g_stm32_meta); //update firmware information from STM32
+    
+    strcpy(
+            g_firmware_version,
+            get_active_version(&g_stm32_meta)
+        );
+    
+        if(g_stm32_meta.boot_confirmed == 0)
+    {
+            ESP_LOGE(TAG, "BOOT CONFIRM FAIL");
+            ESP_LOGE(TAG, "Rolling back...");
+            
+            goto FAIL;
+    }
     g_ota_running = false;
 
     vTaskDelete(NULL);
@@ -1096,12 +1218,14 @@ int send_heartbeat()
 {
     char url[128];
 
+    
+
     sprintf(
         url,
         SERVER_URL "/heartbeat"
     );
 
-    char json_body[256];
+    char json_body[1024];
 
     // sprintf(
     //     json_body,
@@ -1114,7 +1238,7 @@ int send_heartbeat()
     // );
 
     sprintf(
-        json_body,
+    json_body,
         "{"
         "\"device_id\":\"%s\","
         "\"firmware_version\":\"%s\","
@@ -1124,7 +1248,17 @@ int send_heartbeat()
         "\"ota_addr\":\"0x%08lX\","
 
         "\"active_slot\":\"%s\","
-        "\"rollback_slot\":\"%s\""
+        "\"rollback_slot\":\"%s\","
+
+        "\"slot_a_version\":\"%s\","
+        "\"slot_b_version\":\"%s\","
+        "\"slot_c_version\":\"%s\","
+
+        "\"firmware_state\":%lu,"
+        "\"firmware_state_text\":\"%s\","
+
+        "\"boot_confirmed\":%lu,"
+        "\"boot_fail_count\":%lu"
 
         "}",
 
@@ -1136,7 +1270,19 @@ int send_heartbeat()
         g_stm32_meta.ota_addr,
 
         slot_name(g_stm32_meta.active_addr),
-        slot_name(g_stm32_meta.rollback_addr)
+        slot_name(g_stm32_meta.rollback_addr),
+
+        g_stm32_meta.slot_a_version,
+        g_stm32_meta.slot_b_version,
+        g_stm32_meta.slot_c_version,
+
+        g_stm32_meta.firmware_state,
+        state_to_string(
+            g_stm32_meta.firmware_state
+        ),
+
+        g_stm32_meta.boot_confirmed,
+        g_stm32_meta.boot_fail_count
     );
 
         esp_http_client_config_t config = {
@@ -1193,6 +1339,7 @@ void heartbeat_task(void *pv)
 {
     while (1)
     {
+        refresh_stm32_metadata();
         send_heartbeat();
 
         vTaskDelay(
@@ -1520,16 +1667,32 @@ int stm32_get_metadata(stm32_metadata_t *meta)
 
     char version[16];
 
+    unsigned int state;
+    unsigned int confirmed;
+    unsigned int fail_count;
+
+    char slot_a_version[16];
+    char slot_b_version[16];
+    char slot_c_version[16];
+
     int ret = sscanf(
         ptr,
-        "%lx,%lx,%lx,%15s",
+        "%8lx,%8lx,%8lx,%u,%u,%u,%15[^,],%15[^,],%15s",
+
         &active,
         &rollback,
         &ota_addr,
-        version
-    );
 
-    if (ret != 4)
+        &state,
+        &confirmed,
+        &fail_count,
+
+        slot_a_version,
+        slot_b_version,
+        slot_c_version
+    );
+    ESP_LOGI(TAG, "ret=%d", ret);
+    if (ret != 9)
     {
         ESP_LOGE(TAG, "META parse fail");
 
@@ -1539,10 +1702,44 @@ int stm32_get_metadata(stm32_metadata_t *meta)
     meta->active_addr = (uint32_t)active;
     meta->rollback_addr = (uint32_t)rollback;
     meta->ota_addr = (uint32_t)ota_addr;
+    meta->firmware_state  = state;
+    meta->boot_confirmed  = confirmed;
+    meta->boot_fail_count = fail_count;
+    strcpy(
+        meta->slot_a_version,
+        slot_a_version
+    );
+    strcpy(
+        meta->slot_b_version,
+        slot_b_version
+    );
+    strcpy(
+        meta->slot_c_version,
+        slot_c_version
+    );
+
+    return 0;
+}
+
+int refresh_stm32_metadata(void)
+{
+    stm32_metadata_t temp;
+
+    if(stm32_get_metadata(&temp) != 0)
+    {
+        ESP_LOGE(TAG, "Refresh metadata fail");
+        return -1;
+    }
+
+    memcpy(
+        &g_stm32_meta,
+        &temp,
+        sizeof(temp)
+    );
 
     strcpy(
-        meta->version,
-        version
+        g_firmware_version,
+        get_active_version(&g_stm32_meta)
     );
 
     return 0;
@@ -1697,6 +1894,25 @@ int compare_version(
     return 0;
 }
 
+const char* get_active_version(
+    const stm32_metadata_t *meta)
+{
+    switch(meta->active_addr)
+    {
+        case SLOT_A_ADDR:
+            return meta->slot_a_version;
+
+        case SLOT_B_ADDR:
+            return meta->slot_b_version;
+
+        case SLOT_C_ADDR:
+            return meta->slot_c_version;
+
+        default:
+            return "0.0.0";
+    }
+}
+
 // =========================================================
 // MAIN
 // =========================================================
@@ -1724,46 +1940,58 @@ void app_main()
 
     stm32_metadata_t stm32_meta;
 
-    if (stm32_get_metadata(&stm32_meta) != 0)
-    {   
+    if (stm32_get_metadata(&stm32_meta) == 0)
+    {
         memcpy(
-        &g_stm32_meta,
-        &stm32_meta,
-        sizeof(stm32_metadata_t)
-);
-        ESP_LOGE(TAG, "Cannot get STM32 metadata");
+            &g_stm32_meta,
+            &stm32_meta,
+            sizeof(stm32_metadata_t)
+        );
     }
     else
     {
-        memcpy(
-        &g_stm32_meta,
-        &stm32_meta,
-        sizeof(stm32_metadata_t)
+        memset(
+            &g_stm32_meta,
+            0,
+            sizeof(g_stm32_meta)
         );
-        ESP_LOGI(
+    }
+     ESP_LOGI(
             TAG,
             "ACTIVE ADDR   : 0x%08lX",
             stm32_meta.active_addr
-        );
+            );
 
         ESP_LOGI(
             TAG,
             "ROLLBACK ADDR : 0x%08lX",
             stm32_meta.rollback_addr
-        );
-
+            );
+            ESP_LOGI(
+                TAG,
+                "OTA ADDR      : 0x%08lX",
+                stm32_meta.ota_addr
+            );
         ESP_LOGI(
             TAG,
-            "VERSION       : %s",
-            stm32_meta.version
+            "SLOT A VERSION: %s",
+            stm32_meta.slot_a_version
+        );
+        ESP_LOGI(
+            TAG,
+            "SLOT B VERSION: %s",
+            stm32_meta.slot_b_version
+        );
+        ESP_LOGI(
+            TAG,
+            "SLOT C VERSION: %s",
+            stm32_meta.slot_c_version
         );
 
         strcpy(
             g_firmware_version,
-            stm32_meta.version
+            get_active_version(&stm32_meta)
         );
-    }
-
     register_device();
 
     xTaskCreate(

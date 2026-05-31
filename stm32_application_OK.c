@@ -56,16 +56,18 @@ uint32_t millis(void)
  * =========================================================
  */
 
-#define OTA_STATE_IDLE        0xFFFFFFFF
-#define OTA_STATE_UPDATING    0xAAAA5555
-#define OTA_STATE_PENDING     0x12345678
-#define OTA_STATE_VALID       0xA5A5A5A5
-#define OTA_STATE_ROLLBACK    0xDEADBEEF
+typedef enum
+{
+    FW_STATE_VALID      = 0,
+    FW_STATE_UPDATING   = 1,
+    FW_STATE_PENDING    = 2,
+    FW_STATE_ROLLBACK   = 3,
+    FW_STATE_IDLE       = 4
+} FirmwareState_t;
 
 #define BOOT_FLAG_NORMAL        0x11111111
 #define BOOT_FLAG_OTA_REQUEST   0x22222222
-#define BOOT_FLAG_PENDING_APP   0x33333333
-#define BOOT_FLAG_ROLLBACK      0x44444444
+
 /* =========================================================
  *                    METADATA STRUCT
  * =========================================================
@@ -79,19 +81,38 @@ typedef struct
     uint32_t rollback_addr;
     uint32_t ota_addr;
 
-    uint32_t slotA_addr;
-    uint32_t slotB_addr;
-    uint32_t slotC_addr;
-
-    uint32_t ota_state;
+    uint32_t firmware_state;
 
     uint32_t boot_flag;
 
-    char firmware_version[16];
+    uint32_t boot_fail_count;
+
+    uint32_t boot_confirmed;
+
+    char slot_a_version[16];
+    char slot_b_version[16];
+    char slot_c_version[16];
 
     uint32_t crc;
 
 } Boot_Metadata_t;
+
+/* =========================================================
+ *                    BOOT CONFIRMATION
+ * =========================================================
+ */
+#define BOOT_NOT_CONFIRMED  0
+#define BOOT_CONFIRMED      1
+#define BOOT_FAIL_THRESHOLD 3
+
+/* =========================================================
+ *                    IWDG feed
+ * =========================================================
+ */
+static inline void IWDG_Feed(void)
+{
+    IWDG->KR = 0xAAAA;
+}
 
 /* =========================================================
  *                    UART BUFFER
@@ -141,18 +162,39 @@ uint32_t Calc_Metadata_CRC(Boot_Metadata_t *meta)
     uint32_t crc = 0;
 
     crc ^= meta->magic;
+
     crc ^= meta->active_addr;
     crc ^= meta->rollback_addr;
     crc ^= meta->ota_addr;
-    crc ^= meta->slotA_addr;
-    crc ^= meta->slotB_addr;
-    crc ^= meta->slotC_addr;
-    crc ^= meta->ota_state;
+
+    crc ^= meta->firmware_state;
+
     crc ^= meta->boot_flag;
+
+    crc ^= meta->boot_fail_count;
+
+    crc ^= meta->boot_confirmed;
+
+    for(int i=0;i<16;i++)
+    {
+        crc ^= ((uint32_t)meta->slot_a_version[i])
+            << ((i % 4) * 8);
+    }
+
+    for(int i=0;i<16;i++)
+    {
+        crc ^= ((uint32_t)meta->slot_b_version[i])
+            << ((i % 4) * 8);
+    }
+
+    for(int i=0;i<16;i++)
+    {
+        crc ^= ((uint32_t)meta->slot_c_version[i])
+            << ((i % 4) * 8);
+    }
 
     return crc;
 }
-
 /* =========================================================
  *                    FLASH
  * =========================================================
@@ -289,42 +331,31 @@ void Metadata_Init_Default(void)
 {
     Boot_Metadata_t meta;
 
+    memset(&meta,0,sizeof(meta));
+
     meta.magic = METADATA_MAGIC;
 
     meta.active_addr   = SLOT_A_ADDR;
     meta.rollback_addr = SLOT_B_ADDR;
     meta.ota_addr      = SLOT_C_ADDR;
-    
-    meta.slotA_addr = SLOT_A_ADDR;
-    meta.slotB_addr = SLOT_B_ADDR;
-    meta.slotC_addr = SLOT_C_ADDR;
 
-    meta.ota_state = OTA_STATE_VALID;
+    meta.firmware_state = FW_STATE_VALID;
+
     meta.boot_flag = BOOT_FLAG_NORMAL;
 
+    meta.boot_confirmed = BOOT_CONFIRMED;
+
+    meta.boot_fail_count = 0;
+
+    strcpy(meta.slot_a_version, "0.0.1");
+    strcpy(meta.slot_b_version, "EMPTY");
+    strcpy(meta.slot_c_version, "EMPTY");
+
     meta.crc = Calc_Metadata_CRC(&meta);
-    strcpy(
-    meta.firmware_version,
-    "0.0.1"
-    );
+
     Metadata_Write(&meta);
 }
 
-/* =========================================================
- *                    ROLLBACK
- * =========================================================
- */
-
-void Rollback(Boot_Metadata_t *meta)
-{
-    meta->active_addr = meta->rollback_addr;
-
-    meta->ota_state = OTA_STATE_VALID;
-
-    meta->crc = Calc_Metadata_CRC(meta);
-
-    Metadata_Write(meta);
-}
 
 /* =========================================================
  *                  SLOT MANAGEMENT
@@ -457,6 +488,7 @@ int UART_ReadLine(
 
     while ((millis() - start) < timeout_ms)
     {
+       IWDG_Feed();
         uint8_t c;
 
         if (UART_ReadByte(&c))
@@ -561,25 +593,6 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
         {
             continue;
         }
-
-        // =====================================
-        // GET_VERSION
-        // =====================================
-
-        if (strcmp(line, "GET_VERSION") == 0)
-        {
-            char response[64];
-
-           sprintf(
-                response,
-                "VERSION:%s\n",
-                meta->firmware_version
-            );
-
-            UART_SendString(response);
-
-            continue;
-        }
 				
         // =====================================
         // START_OTA
@@ -596,7 +609,7 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
             Metadata_Write(meta);
 
             delay_ms(100);
-
+            IWDG_Feed();
             NVIC_SystemReset();
         }
 	
@@ -631,7 +644,9 @@ void delay_ms(uint32_t ms)
 {
     uint32_t start = millis();
 
-    while ((millis() - start) < ms);
+    while ((millis() - start) < ms){
+        IWDG_Feed();
+    };
 }
 
 
@@ -653,11 +668,24 @@ int main(void)
     LED_Init();
     //Metadata_Init_Default();
     Metadata_Read(&meta);
+    //Comment for testing WDOG reset
+    if(meta.firmware_state == FW_STATE_PENDING)
+    {
+        meta.boot_confirmed = BOOT_CONFIRMED;
 
+        meta.boot_fail_count = 0;
+
+        meta.firmware_state = FW_STATE_VALID;
+
+        meta.crc = Calc_Metadata_CRC(&meta);
+
+        Metadata_Write(&meta);
+    }
     uint32_t led_prev = 0;
 
 		while (1)
 		{
+           IWDG_Feed();
 				if ((millis() - led_prev) >= 500)
 				{
 						led_prev = millis();
@@ -675,37 +703,30 @@ int main(void)
                 100)) // 1 second timeout
         {
             // =====================
-            // GET_VERSION
+            // GET METADATA
             // =====================
-
-            if (strcmp(line, "GET_VERSION") == 0)
-            {
-                Metadata_Read(&meta);
-
-                char response[64];
-
-                sprintf(
-                    response,
-                    "VERSION:%s\n",
-                    meta.firmware_version
-                );
-
-                UART_SendString(response);
-            }
-            else if (strcmp(line, "GET_METADATA") == 0)
+            if (strcmp(line, "GET_METADATA") == 0)
             {
                 Metadata_Read(&meta);
 
                 char response[128];
 
                 sprintf(
-                    response,
-                    "META:%08lX,%08lX,%08lX,%s\n",
-                    meta.active_addr,
-                    meta.rollback_addr,
-                    meta.ota_addr,
-                    meta.firmware_version
-                );
+                response,
+                "META:%08lX,%08lX,%08lX,%08lX,%08lX,%08lX,%s,%s,%s\n",
+
+                meta.active_addr,
+                meta.rollback_addr,
+                meta.ota_addr,
+
+                meta.firmware_state,
+                meta.boot_confirmed,
+                meta.boot_fail_count,
+
+                meta.slot_a_version,
+                meta.slot_b_version,
+                meta.slot_c_version
+            );
 
                 UART_SendString(response);
             }
@@ -726,9 +747,19 @@ int main(void)
                // UART_SendString("REBOOTING\n");
 
                 delay_ms(1000);
-
+               IWDG_Feed();
                 NVIC_SystemReset();
             }
+            // else if(strcmp(line, "CONFIRM_BOOT") == 0)
+            // {
+            //     Metadata_Read(&meta);
+            //     meta.boot_confirmed = BOOT_CONFIRMED;
+            //     meta.crc = Calc_Metadata_CRC(&meta);
+
+            //     Metadata_Write(&meta);
+
+            //     UART_SendString("BOOT_CONFIRMED\n");
+            // }
         }
     }
 }

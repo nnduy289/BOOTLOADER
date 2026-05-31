@@ -39,6 +39,7 @@
 #define OTA_BUTTON_PIN  0
 
 char pending_version[16] = {0};
+char old_version[16] = {0};
 uint32_t g_ota_target_slot = 0;
 
 
@@ -55,16 +56,17 @@ volatile uint32_t g_ms_ticks = 0;
  * =========================================================
  */
 
-#define OTA_STATE_IDLE        0xFFFFFFFF
-#define OTA_STATE_UPDATING    0xAAAA5555
-#define OTA_STATE_PENDING     0x12345678
-#define OTA_STATE_VALID       0xA5A5A5A5
-#define OTA_STATE_ROLLBACK    0xDEADBEEF
+typedef enum
+{
+    FW_STATE_VALID      = 0,
+    FW_STATE_UPDATING   = 1,
+    FW_STATE_PENDING    = 2,
+    FW_STATE_ROLLBACK   = 3,
+    FW_STATE_IDLE       = 4
+} FirmwareState_t;
 
 #define BOOT_FLAG_NORMAL        0x11111111
 #define BOOT_FLAG_OTA_REQUEST   0x22222222
-#define BOOT_FLAG_PENDING_APP   0x33333333
-#define BOOT_FLAG_ROLLBACK      0x44444444
 
 /* =========================================================
  *                    METADATA STRUCT
@@ -77,20 +79,31 @@ typedef struct
 
     uint32_t active_addr;
     uint32_t rollback_addr;
-    uint32_t ota_addr; //for receiving OTA data directly to flash
+    uint32_t ota_addr;
 
-    uint32_t slotA_addr;
-    uint32_t slotB_addr;
-    uint32_t slotC_addr;
-    uint32_t ota_state;
+    uint32_t firmware_state;
 
     uint32_t boot_flag;
 
-    char firmware_version[16];
+    uint32_t boot_fail_count;
+
+    uint32_t boot_confirmed;
+
+    char slot_a_version[16];
+    char slot_b_version[16];
+    char slot_c_version[16];
 
     uint32_t crc;
 
 } Boot_Metadata_t;
+
+/* =========================================================
+ *                    BOOT CONFIRMATION
+ * =========================================================
+ */
+#define BOOT_NOT_CONFIRMED  0
+#define BOOT_CONFIRMED      1
+#define BOOT_FAIL_THRESHOLD 3
 
 /* =========================================================
  *                    UART BUFFER
@@ -143,6 +156,30 @@ uint32_t millis(void)
 }
 
 /* =========================================================
+ *                    IWDG
+ * Prescaler 64, RLR 2500: timeout ˜ 8s
+ * =========================================================
+ */
+
+ static void IWDG_Start(void)
+{
+    IWDG->KR  = 0x5555U;
+    IWDG->PR  = 0x06U;
+    IWDG->RLR = 2500U;
+    IWDG->KR  = 0xAAAAU;
+    IWDG->KR  = 0xCCCCU;
+}
+ 
+static int IWDG_Was_Reset(void)
+{
+    int result = 0;
+    if (RCC->CSR & RCC_CSR_IWDGRSTF)
+        result = 1;
+    RCC->CSR |= RCC_CSR_RMVF;
+    return result;
+}
+
+/* =========================================================
  *                    SIMPLE CRC
  * =========================================================
  */
@@ -152,16 +189,61 @@ uint32_t Calc_Metadata_CRC(Boot_Metadata_t *meta)
     uint32_t crc = 0;
 
     crc ^= meta->magic;
+
     crc ^= meta->active_addr;
     crc ^= meta->rollback_addr;
     crc ^= meta->ota_addr;
-    crc ^= meta->slotA_addr;
-    crc ^= meta->slotB_addr;
-    crc ^= meta->slotC_addr;
-    crc ^= meta->ota_state;
+
+    crc ^= meta->firmware_state;
+
     crc ^= meta->boot_flag;
 
+    crc ^= meta->boot_fail_count;
+
+    crc ^= meta->boot_confirmed;
+
+    for(int i=0;i<16;i++)
+    {
+        crc ^= ((uint32_t)meta->slot_a_version[i])
+            << ((i % 4) * 8);
+    }
+
+    for(int i=0;i<16;i++)
+    {
+        crc ^= ((uint32_t)meta->slot_b_version[i])
+            << ((i % 4) * 8);
+    }
+
+    for(int i=0;i<16;i++)
+    {
+        crc ^= ((uint32_t)meta->slot_c_version[i])
+            << ((i % 4) * 8);
+    }
+
     return crc;
+}
+
+/* =========================================================
+ *                    GET VERSION BY SLOT
+ * =========================================================
+ */
+
+char* Get_Version_By_Slot(Boot_Metadata_t *meta, uint32_t slot_addr)
+{
+    if (slot_addr == SLOT_A_ADDR)
+    {
+        return meta->slot_a_version;
+    }
+    else if (slot_addr == SLOT_B_ADDR)
+    {
+        return meta->slot_b_version;
+    }
+    else if (slot_addr == SLOT_C_ADDR)
+    {
+        return meta->slot_c_version;
+    }
+
+    return NULL;
 }
 
 /* =========================================================
@@ -300,24 +382,28 @@ void Metadata_Init_Default(void)
 {
     Boot_Metadata_t meta;
 
+    memset(&meta,0,sizeof(meta));
+
     meta.magic = METADATA_MAGIC;
 
     meta.active_addr   = SLOT_A_ADDR;
     meta.rollback_addr = SLOT_B_ADDR;
-    meta.ota_addr = SLOT_C_ADDR;
+    meta.ota_addr      = SLOT_C_ADDR;
 
-    meta.slotA_addr = SLOT_A_ADDR;
-    meta.slotB_addr = SLOT_B_ADDR;
-    meta.slotC_addr = SLOT_C_ADDR;
+    meta.firmware_state = FW_STATE_VALID;
 
-    meta.ota_state = OTA_STATE_VALID;
     meta.boot_flag = BOOT_FLAG_NORMAL;
 
+    meta.boot_confirmed = BOOT_CONFIRMED;
+
+    meta.boot_fail_count = 0;
+
+    strcpy(meta.slot_a_version, "0.0.1");
+    strcpy(meta.slot_b_version, "EMPTY");
+    strcpy(meta.slot_c_version, "EMPTY");
+
     meta.crc = Calc_Metadata_CRC(&meta);
-    strcpy(
-    meta.firmware_version,
-    "0.0.1"
-    );
+
     Metadata_Write(&meta);
 }
 
@@ -328,9 +414,21 @@ void Metadata_Init_Default(void)
 
 void Rollback(Boot_Metadata_t *meta)
 {
+    uint32_t old_active;
+
+    old_active = meta->active_addr;
+
     meta->active_addr = meta->rollback_addr;
 
-    meta->ota_state = OTA_STATE_VALID;
+    meta->rollback_addr = old_active;
+
+    meta->boot_fail_count = 0;
+
+    meta->boot_confirmed = BOOT_CONFIRMED;
+
+    meta->firmware_state = FW_STATE_VALID;
+
+    meta->boot_flag = BOOT_FLAG_NORMAL;
 
     meta->crc = Calc_Metadata_CRC(meta);
 
@@ -654,6 +752,8 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     
     uint32_t slot_end;
 
+    target_slot = Get_OTA_Slot(meta);
+
     if(target_slot == SLOT_A_ADDR)
         slot_end = SLOT_B_ADDR;
     else if(target_slot == SLOT_B_ADDR)
@@ -661,11 +761,9 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     else
         slot_end = FLASH_END_ADDR;
     
-    target_slot = Get_OTA_Slot(meta);
-		
 	g_ota_target_slot = target_slot;
 
-    meta->ota_state = OTA_STATE_UPDATING;
+    meta->firmware_state = FW_STATE_UPDATING;
 
     meta->crc = Calc_Metadata_CRC(meta);
 
@@ -681,12 +779,16 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     {
         if (!UART_ReadLine(line, sizeof(line), 3000))
         {
-            //TIMEOUT
-            meta->ota_state = OTA_STATE_PENDING;
-            meta->boot_flag = BOOT_FLAG_PENDING_APP;
+            meta->firmware_state = FW_STATE_IDLE;
+
+            meta->boot_flag = BOOT_FLAG_NORMAL;
+
+            meta->crc = Calc_Metadata_CRC(meta);
+
             Metadata_Write(meta);
-            break;
-           
+
+            NVIC_SystemReset();
+
         }
 
         if (!Hex_ParseLine(line, &rec))
@@ -710,7 +812,7 @@ void OTA_From_UART(Boot_Metadata_t *meta)
                 {
                     UART_SendString("Wrong OTA Address\n");
 
-                    meta->ota_state = OTA_STATE_ROLLBACK;
+                    meta->firmware_state = FW_STATE_ROLLBACK;
                     meta->crc = Calc_Metadata_CRC(meta);
 
                     Metadata_Write(meta);
@@ -753,7 +855,7 @@ void OTA_From_UART(Boot_Metadata_t *meta)
     {
         UART_SendString("INVALID\n");
 
-        meta->ota_state = OTA_STATE_ROLLBACK;
+        meta->firmware_state = FW_STATE_ROLLBACK;
 
         meta->crc = Calc_Metadata_CRC(meta);
         meta->active_addr = meta->rollback_addr;
@@ -761,6 +863,7 @@ void OTA_From_UART(Boot_Metadata_t *meta)
        
         NVIC_SystemReset();
     }
+    meta->firmware_state = FW_STATE_VALID;
 
 }
 void UART_Command_Loop(Boot_Metadata_t *meta)
@@ -782,17 +885,35 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
         // =====================================
         if (strncmp(line, "SET_VERSION:", 12) == 0)
         {
-                memset(pending_version, 0, sizeof(pending_version));
+            strncpy(
+                pending_version,
+                line + 12,
+                sizeof(pending_version)-1
+            );
 
-                strncpy(
-                        pending_version,
-                        line + 12,
-                        sizeof(pending_version) - 1
+            pending_version[
+                sizeof(pending_version)-1
+            ] = '\0';
+
+            char *slot_version =
+                Get_Version_By_Slot(
+                    meta,
+                    g_ota_target_slot
                 );
 
-                UART_SendString("VERSION_OK\n");
+            strcpy(
+                slot_version,
+                pending_version
+            );
 
-                continue;
+            meta->crc =
+                Calc_Metadata_CRC(meta);
+
+            Metadata_Write(meta);
+
+            UART_SendString("VERSION_OK\n");
+
+            continue;
         }
 				
         if (strcmp(line, "COMMIT") == 0)
@@ -807,26 +928,50 @@ void UART_Command_Loop(Boot_Metadata_t *meta)
                 meta->rollback_addr = meta->active_addr;
                 meta->active_addr = g_ota_target_slot;
 
-                strncpy(
-                        meta->firmware_version,
-                        pending_version,
-                        sizeof(meta->firmware_version) - 1
-                );
+                // strncpy(
+                //         meta->firmware_version,
+                //         pending_version,
+                //         sizeof(meta->firmware_version) - 1
+                // );
 
-                meta->firmware_version[
-                        sizeof(meta->firmware_version) - 1
-                ] = 0;
+                // meta->firmware_version[
+                //         sizeof(meta->firmware_version) - 1
+                // ] = 0;
 
                 meta->crc = Calc_Metadata_CRC(meta);
-                meta->ota_state = OTA_STATE_VALID;
+                
+                meta->firmware_state = FW_STATE_PENDING;
+
+                meta->boot_confirmed = BOOT_NOT_CONFIRMED;
+
+                meta->boot_fail_count = 0;
+
                 meta->boot_flag = BOOT_FLAG_NORMAL;
+                
+                meta->crc = Calc_Metadata_CRC(meta);
+
                 Metadata_Write(meta);
                 
                 UART_SendString("COMMIT_OK\n");
-                
-                //Jump_To_App(meta->active_addr);
                         
-                NVIC_SystemReset();
+                break;
+        }
+
+        if (strcmp(line, "ABORT") == 0)
+        {
+            g_ota_target_slot = 0;
+
+            meta->firmware_state = FW_STATE_IDLE;
+
+            meta->boot_flag = BOOT_FLAG_NORMAL;
+
+            meta->crc = Calc_Metadata_CRC(meta);
+
+            Metadata_Write(meta);
+
+            UART_SendString("ABORT_OK\n");
+
+            NVIC_SystemReset();
         }
     }
 }
@@ -848,11 +993,11 @@ int main(void)
    while(1){
      Metadata_Read(&meta);
          if (meta.magic != METADATA_MAGIC)
-    {
-        Metadata_Init_Default();
+            {
+                Metadata_Init_Default();
 
-        Metadata_Read(&meta);
-    }
+                Metadata_Read(&meta);
+            }
 
     // if (meta.crc != Calc_Metadata_CRC(&meta))
     // {
@@ -861,20 +1006,31 @@ int main(void)
     //     Metadata_Read(&meta);
     // }
 
+    if(IWDG_Was_Reset())
+    {
+        if(meta.boot_confirmed == BOOT_NOT_CONFIRMED)
+        {
+            meta.boot_fail_count++;
+
+            Metadata_Write(&meta);
+
+            if(meta.boot_fail_count >= BOOT_FAIL_THRESHOLD)
+            {
+                meta.firmware_state = FW_STATE_ROLLBACK;
+                meta.crc = Calc_Metadata_CRC(&meta);
+                Metadata_Write(&meta);
+
+                NVIC_SystemReset();
+            }
+        }
+    }
     
     //rollback if firmware not valid in OTA slot, not rollback when crash firmware
-    if (meta.ota_state == OTA_STATE_ROLLBACK)
+    if(meta.firmware_state == FW_STATE_ROLLBACK)
     {
-        if(Firmware_Is_Valid(meta.active_addr))
-        {
-            meta.ota_state = OTA_STATE_VALID;
-            meta.crc = Calc_Metadata_CRC(&meta);
-            Metadata_Write(&meta);
-            NVIC_SystemReset();
-        }else{
-            Rollback(&meta);
-            NVIC_SystemReset();
-        }
+        Rollback(&meta);
+
+        NVIC_SystemReset();
     }
     
     if (meta.boot_flag == BOOT_FLAG_OTA_REQUEST)
@@ -884,21 +1040,12 @@ int main(void)
 
         Metadata_Write(&meta);
         OTA_From_UART(&meta);
-        if(meta.boot_flag == BOOT_FLAG_NORMAL){
+        if(meta.firmware_state == FW_STATE_VALID){
             UART_Command_Loop(&meta);
         }
     }
-    if(meta.boot_flag == BOOT_FLAG_PENDING_APP)
-        {
-            meta.boot_flag = BOOT_FLAG_NORMAL;
-            Metadata_Write(&meta);
-            NVIC_SystemReset();
-        }
         
-    
-    
+    IWDG_Start();
     Jump_To_App(meta.active_addr);
-    
-   }
-   
+   }   
 }
