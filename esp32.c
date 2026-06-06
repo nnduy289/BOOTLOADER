@@ -28,6 +28,7 @@ STM32
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -82,13 +83,17 @@ STM32
 #define SLOT_B_ADDR        0x08010000
 #define SLOT_C_ADDR        0x0801C000 
 
+#define HEARTBEAT_PRIORITY     3
+#define OTA_MONITOR_PRIORITY   8
+#define OTA_PRIORITY          10
 
 static const char *TAG = "SECURE_OTA";
 
-#define DEVICE_ID "NODE_001"
+#define DEVICE_ID "NODE_002"
 char g_firmware_version[16] = "0.0.0";
 
-bool g_ota_running = false;
+volatile bool g_ota_running = false;
+volatile bool g_allow_checkupdate = true;
 
 /* =========================================================
  *                      OTA STATE
@@ -174,6 +179,9 @@ const char* state_to_string(uint32_t state)
         case FW_STATE_ROLLBACK:
             return "ROLLBACK";
 
+        case FW_STATE_IDLE:
+            return "IDLE";
+            
         default:
             return "UNKNOWN";
     }
@@ -207,7 +215,7 @@ int refresh_stm32_metadata(void);
 int compare_version(
     const char *current,
     const char *latest);
-
+int send_heartbeat(void);
 // =========================================================
 // WIFI
 // =========================================================
@@ -869,6 +877,7 @@ int stm32_wait_ready_commit()
 
 void ota_task(void *pv)
 {
+
     ota_metadata_t meta;
     stm32_metadata_t stm_meta;
     uint8_t chunk[CHUNK_SIZE];
@@ -885,7 +894,7 @@ void ota_task(void *pv)
     {
         goto FAIL;
     }
-
+    
     // =====================================================
     // CHECK STATUS OF STM32
     // =====================================================
@@ -1034,6 +1043,7 @@ void ota_task(void *pv)
         goto FAIL;
     }
 
+    //COMMIT xong, stm32 send lại 
     if (stm32_commit() != 0)
     {
         ESP_LOGE(TAG, "COMMIT FAIL");
@@ -1060,10 +1070,32 @@ void ota_task(void *pv)
     {
             ESP_LOGE(TAG, "BOOT CONFIRM FAIL");
             ESP_LOGE(TAG, "Rolling back...");
+         //wait for rollback if boot fail
+         int retry = 0;
+        while(retry < 5)
+        {
             
-            goto FAIL;
+            vTaskDelay(2000 / portTICK_PERIOD_MS);
+            refresh_stm32_metadata();
+            send_heartbeat(); //gửi heartbeat để cập nhật trạng thái rollback
+            retry++;
+            if(g_stm32_meta.boot_confirmed == 1)
+            {
+                g_allow_checkupdate = true;
+                ESP_LOGI(TAG, "ROLLBACK OK");
+                ESP_LOGI(TAG, "BOOT CONFIRM OK");
+                ESP_LOGI(TAG, "Current active version: %s", get_active_version(&g_stm32_meta));
+                break;
+            }
+            if(retry >= 5)
+            {
+                ESP_LOGE(TAG, "ROLLBACK FAIL");
+                break;
+            }
+        }
     }
     g_ota_running = false;
+    g_allow_checkupdate = true;
 
     vTaskDelete(NULL);
 
@@ -1074,7 +1106,7 @@ FAIL:
     ESP_LOGE(TAG, "OTA FAILED");
 
     g_ota_running = false;
-
+    g_allow_checkupdate = true;
     vTaskDelete(NULL);
 }
 
@@ -1337,13 +1369,15 @@ int send_heartbeat()
 
 void heartbeat_task(void *pv)
 {
-    while (1)
+    while(1)
     {
-        refresh_stm32_metadata();
+        if(!g_ota_running)
+        {
+            refresh_stm32_metadata();
+        }
         send_heartbeat();
-
         vTaskDelay(
-            10000 / portTICK_PERIOD_MS
+            pdMS_TO_TICKS(10000)
         );
     }
 }
@@ -1807,6 +1841,7 @@ void ota_monitor_task(void *pv)
 {
     while (1)
     {
+       
         // tránh chạy nhiều OTA cùng lúc
         if (!g_ota_running)
         {
@@ -1815,6 +1850,7 @@ void ota_monitor_task(void *pv)
                 "Checking update..."
             );
 
+        if(g_allow_checkupdate){
             if (check_update())
             {
                 ESP_LOGI(
@@ -1823,13 +1859,15 @@ void ota_monitor_task(void *pv)
                 );
 
                 g_ota_running = true;
-
+                g_allow_checkupdate = false;
+                g_stm32_meta.firmware_state = 1; //đang có firmware mới, updating...
+                send_heartbeat(); //gửi heartbeat ngay sau khi có update để server cập nhật trạng thái mới
                 xTaskCreate(
                     ota_task,
                     "ota_task",
                     12288,
                     NULL,
-                    5,
+                    OTA_PRIORITY,
                     NULL
                 );
             }
@@ -1841,8 +1879,10 @@ void ota_monitor_task(void *pv)
                 );
             }
         }
-
+            
+        }
         // check mỗi 10 giây
+       
         vTaskDelay(
             pdMS_TO_TICKS(10000)
         );
@@ -1913,6 +1953,7 @@ const char* get_active_version(
     }
 }
 
+
 // =========================================================
 // MAIN
 // =========================================================
@@ -1923,20 +1964,10 @@ void app_main()
 
     uart_init_stm32();
     
+
     vTaskDelay(
         5000 / portTICK_PERIOD_MS
     );
-
-    // if (stm32_get_version(
-    //     g_firmware_version) != 0)
-    // {
-    //     ESP_LOGE(TAG, "Cannot get STM32 version");
-
-    //     strcpy(
-    //         g_firmware_version,
-    //         "0.0.0"
-    //     );
-    // }
 
     stm32_metadata_t stm32_meta;
 
@@ -1999,7 +2030,7 @@ void app_main()
     "ota_monitor_task",
     6144,
     NULL,
-    4,
+    OTA_MONITOR_PRIORITY,
     NULL
 );
 
@@ -2008,7 +2039,7 @@ void app_main()
     "heartbeat_task",
     4096,
     NULL,
-    3,
+    HEARTBEAT_PRIORITY,
     NULL
     );
 }

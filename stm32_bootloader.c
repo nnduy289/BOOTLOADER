@@ -414,13 +414,13 @@ void Metadata_Init_Default(void)
 
 void Rollback(Boot_Metadata_t *meta)
 {
-    uint32_t old_active;
+    uint32_t temp;
 
-    old_active = meta->active_addr;
+    temp = meta->ota_addr;
 
+    meta->ota_addr = meta->active_addr;
     meta->active_addr = meta->rollback_addr;
-
-    meta->rollback_addr = old_active;
+    meta->rollback_addr = temp;
 
     meta->boot_fail_count = 0;
 
@@ -1008,8 +1008,8 @@ int main(void)
 
     if(IWDG_Was_Reset())
     {
-        if(meta.boot_confirmed == BOOT_NOT_CONFIRMED)
-        {
+        // if(meta.boot_confirmed == BOOT_CONFIRMED)
+        // {
             meta.boot_fail_count++;
 
             Metadata_Write(&meta);
@@ -1022,7 +1022,7 @@ int main(void)
 
                 NVIC_SystemReset();
             }
-        }
+        //}
     }
     
     //rollback if firmware not valid in OTA slot, not rollback when crash firmware

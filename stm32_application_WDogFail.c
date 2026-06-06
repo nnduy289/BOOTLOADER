@@ -668,19 +668,19 @@ int main(void)
     LED_Init();
     //Metadata_Init_Default();
     Metadata_Read(&meta);
-    //Comment for testing WDOG reset
-    // if(meta.firmware_state == FW_STATE_PENDING)
-    // {
-    //     meta.boot_confirmed = BOOT_CONFIRMED;
+    //Comment for testing BOOT CONFIRMATION
+    if(meta.firmware_state == FW_STATE_PENDING)
+    {
+        meta.boot_confirmed = BOOT_CONFIRMED;
 
-    //     meta.boot_fail_count = 0;
+        meta.boot_fail_count = 0;
 
-    //     meta.firmware_state = FW_STATE_VALID;
+        meta.firmware_state = FW_STATE_VALID;
 
-    //     meta.crc = Calc_Metadata_CRC(&meta);
+        meta.crc = Calc_Metadata_CRC(&meta);
 
-    //     Metadata_Write(&meta);
-    // }
+        Metadata_Write(&meta);
+    }
     uint32_t led_prev = 0;
 
 		while (1)
@@ -750,16 +750,6 @@ int main(void)
                // IWDG_Feed();
                 NVIC_SystemReset();
             }
-            // else if(strcmp(line, "CONFIRM_BOOT") == 0)
-            // {
-            //     Metadata_Read(&meta);
-            //     meta.boot_confirmed = BOOT_CONFIRMED;
-            //     meta.crc = Calc_Metadata_CRC(&meta);
-
-            //     Metadata_Write(&meta);
-
-            //     UART_SendString("BOOT_CONFIRMED\n");
-            // }
         }
     }
 }
