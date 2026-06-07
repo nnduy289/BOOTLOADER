@@ -48,6 +48,11 @@ STM32
 
 #include "esp_mac.h"
 
+
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "esp_log.h"
+
 // =========================================================
 // CONFIG
 // =========================================================
@@ -116,17 +121,47 @@ int stm32_set_version(const char *version);
 // PUBLIC KEY
 // =========================================================
 
-static const char *PUBLIC_KEY_PEM =
-"-----BEGIN PUBLIC KEY-----\n"
-"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyK81eDgzzRup7lMvph9o\n"
-"PsuEa6/EB3eacp8eWjIBTpZnSXHAPPINAsBwMleTbUap4Yfcls8gtIq2be5vXvce\n"
-"zGbZj4mwnDaQbaE1eEMrM1ckmTjnFjBwW7Xsp8+sqWU3JJYi1G3YbF/QPT4esZfm\n"
-"ZLI5FQ6lTJTNltH3rB5EfzrYAtVQe8jRZ3b3KDMNCQXeP9HCCMd4NJ0Tg6GG1tgw\n"
-"XztFhC819IVKfbSGdXa9ivE+sbp1NVWge9c/sKbzpdATsBkx8c4QBT0a3DW6rb02\n"
-"GBl4ghTK7EDpfHRcYLA/Omk+YksMKXtuq0mPvCLP0Z7co+LC6FQdtvCPRehf/uCu\n"
-"AwIDAQAB\n"
-"-----END PUBLIC KEY-----\n";
+static char *PUBLIC_KEY_PEM = NULL;
 
+esp_err_t load_public_key_to_global(void) {
+    nvs_handle_t my_handle;
+    esp_err_t err;
+
+    err = nvs_open("storage", NVS_READONLY, &my_handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Khong the mo NVS namespace! Ma loi: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    size_t required_size = 0;
+    err = nvs_get_str(my_handle, "pub_key", NULL, &required_size);
+    
+    if (err == ESP_OK) {
+        PUBLIC_KEY_PEM = malloc(required_size);
+        
+        if (PUBLIC_KEY_PEM != NULL) {
+            err = nvs_get_str(my_handle, "pub_key", PUBLIC_KEY_PEM, &required_size);
+            if (err == ESP_OK) {
+                ESP_LOGI(TAG, "Da tai Key vao bien toan cuc thanh cong (%d bytes)!", required_size);
+            } else {
+                ESP_LOGE(TAG, "Loi khi sao chep du lieu Key: %s", esp_err_to_name(err));
+                // Phải free vùng nhớ đã malloc trước khi gán về NULL
+                free(PUBLIC_KEY_PEM); 
+                PUBLIC_KEY_PEM = NULL;
+            }
+        } else {
+            ESP_LOGE(TAG, "Khong du bo nho RAM de cap phat %d bytes cho Key!", required_size);
+            err = ESP_ERR_NO_MEM;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Khong tim thay khoa 'pub_key' trong NVS.");
+    } else {
+        ESP_LOGE(TAG, "Loi doc NVS: %s", esp_err_to_name(err));
+    }
+
+    nvs_close(my_handle);
+    return err;
+}
 // =========================================================
 // OTA METADATA
 // =========================================================
@@ -1960,9 +1995,18 @@ const char* get_active_version(
 
 void app_main()
 {
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);    
+
     wifi_init();
 
     uart_init_stm32();
+
+    load_public_key_to_global();
     
 
     vTaskDelay(
